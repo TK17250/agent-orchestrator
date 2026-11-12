@@ -716,6 +716,7 @@ the report. Re-running skips rows that already exist.
 | `--dry-run` on a `--host` command   | `POST /api/v1/access/check` in place of the command's first changing call |
 | `ao session wait <id>...`           | Polls `GET /api/v1/sessions/{id}` until a session stops working |
 | `ao spawn`                          | Targeted launch ensure, then `POST /api/v1/sessions` |
+| `ao dash`                           | Interactive terminal dashboard over `GET /api/v1/projects`, `GET /api/v1/sessions`, per-session PR summaries, and `GET /api/v1/events`; see [`ao dash`](dash.md). |
 | `ao session ls`                     | `GET /api/v1/sessions` plus per-session PR summaries; shows branch, PR, CI, review, unresolved threads, activity, and age. `--mine` (inside a session) adds `parentSessionId=$AO_SESSION_ID`. |
 | `ao session get <id>`               | `GET /api/v1/sessions/{id}`. `--transcript N` also reads `GET /api/v1/sessions/{id}/conversation` for chat sessions on the local daemon. |
 | `ao session interrupt <id>`         | `POST /api/v1/sessions/{id}/conversation/interrupt` |

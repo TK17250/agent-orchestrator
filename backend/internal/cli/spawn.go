@@ -377,6 +377,24 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	return cmd
 }
 
+// submitSpawn creates the session and waits for a background start to settle.
+// It backs the `ao dash` new-worker action (no attachments).
+func (c *commandContext) submitSpawn(ctx context.Context, req spawnRequest) (spawnResult, error) {
+	var res spawnResult
+	if err := c.postSetupJSON(ctx, "sessions", req, &res); err != nil {
+		return spawnResult{}, err
+	}
+	if strings.TrimSpace(res.Session.ID) == "" {
+		return spawnResult{}, fmt.Errorf("daemon returned empty session id for spawn")
+	}
+	started, err := c.awaitSpawnStart(ctx, res.Session)
+	if err != nil {
+		return res, err
+	}
+	res.Session = started
+	return res, nil
+}
+
 // spawnStartPollInterval paces the wait for a session started in the background.
 var spawnStartPollInterval = 500 * time.Millisecond
 

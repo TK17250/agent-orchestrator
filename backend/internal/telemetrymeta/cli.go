@@ -180,6 +180,7 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao device setup":                           {},
 	"ao device status":                          {},
 	"ao cloud":                                  {},
+	"ao dash":                                   {},
 	"ao dev":                                    {},
 	"ao dev import-projects":                    {},
 	"ao doctor":                                 {},
