@@ -30,6 +30,7 @@ var jsonRefused = map[string]string{
 	"ao mcp":                     "it serves MCP over stdin and stdout",
 	"ao update":                  "it runs the installer, which prints its own progress",
 	"ao triage":                  "it is interactive",
+	"ao dash":                    "it is an interactive terminal dashboard",
 	"ao artifact":                jsonRefusedGroup,
 	"ao service":                 jsonRefusedGroup,
 	"ao task":                    jsonRefusedGroup,

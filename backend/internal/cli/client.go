@@ -425,22 +425,33 @@ func (c *commandContext) doJSONPathWithHeadersAndTimeout(
 	return nil
 }
 
-func (c *commandContext) sendToDaemon(ctx context.Context, method, path string, payload []byte, headers map[string]string, timeout time.Duration) (*http.Response, error) {
+// daemonBaseURL resolves the running daemon's loopback origin from the run
+// file. A missing or stale run file is reported as errDaemonNotRunning so
+// callers can point the user at `ao start`.
+func (c *commandContext) daemonBaseURL(ctx context.Context) (string, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	info, err := runfile.Read(cfg.RunFilePath)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if info == nil {
-		return nil, daemonUnavailableError{message: "Orchestrator daemon is not running", cause: errDaemonNotRunning, hint: startDaemonHint}
+		return "", daemonUnavailableError{message: "Orchestrator daemon is not running", cause: errDaemonNotRunning, hint: startDaemonHint}
 	}
 	if !c.daemonAlive(ctx, info) {
-		return nil, daemonUnavailableError{message: fmt.Sprintf("Orchestrator daemon is not running (stale run-file at %s)", cfg.RunFilePath), cause: errDaemonNotRunning, hint: startDaemonHint}
+		return "", daemonUnavailableError{message: fmt.Sprintf("Orchestrator daemon is not running (stale run-file at %s)", cfg.RunFilePath), cause: errDaemonNotRunning, hint: startDaemonHint}
 	}
-	url := fmt.Sprintf("http://%s:%d%s", config.LoopbackHost, info.Port, path)
+	return fmt.Sprintf("http://%s:%d", config.LoopbackHost, info.Port), nil
+}
+
+func (c *commandContext) sendToDaemon(ctx context.Context, method, path string, payload []byte, headers map[string]string, timeout time.Duration) (*http.Response, error) {
+	base, err := c.daemonBaseURL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	url := base + path
 	req, err := newJSONRequest(ctx, method, url, payload, headers) // #nosec G704 -- daemon host is fixed loopback; path is an internal API route.
 	if err != nil {
 		return nil, err
