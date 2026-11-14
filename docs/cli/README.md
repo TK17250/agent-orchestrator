@@ -709,7 +709,7 @@ the report. Re-running skips rows that already exist.
 | `ao session wait <id>...`           | Polls `GET /api/v1/sessions/{id}` until a session stops working |
 | `ao spawn`                          | Targeted launch ensure, then `POST /api/v1/sessions` |
 | `ao spawn` (inside a bot's session) | `AO_BOT_ID` set, no `--project`/`--standalone`: `POST /api/v1/sessions` with the calling session as parent and no project. The worker gets a worktree, on its own branch, in every one of the bot's repos, or a scratch folder when the bot has none. `--repo` was removed and is a usage error. `--claim-pr` claims a PR on one of the bot's repos (refused for a scratch worker) |
-| `ao dash`                           | Interactive terminal dashboard over `GET /api/v1/projects`, `GET /api/v1/sessions`, per-session PR summaries, and `GET /api/v1/events`; see [`ao dash`](dash.md). |
+| `ao dash`                           | Interactive terminal dashboard over `GET /api/v1/projects`, `GET /api/v1/sessions`, per-session PR summaries, and `GET /api/v1/events`. Starts a daemon when none runs and stops it on quit unless something else uses it; see [`ao dash`](dash.md). |
 | `ao session ls`                     | `GET /api/v1/sessions` plus per-session PR summaries; shows branch, PR, CI, review, unresolved threads, activity, and age. `--mine` (inside a bot's session) adds `parentSessionId=$AO_SESSION_ID`. |
 | `ao session get <id>`               | `GET /api/v1/sessions/{id}`. `--transcript N` also reads `GET /api/v1/sessions/{id}/conversation` for chat sessions on the local daemon. |
 | `ao session interrupt <id>`         | `POST /api/v1/sessions/{id}/conversation/interrupt` |
