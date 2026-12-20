@@ -26,6 +26,16 @@ type dashBackend interface {
 	Send(ctx context.Context, sessionID, message string) error
 	Kill(ctx context.Context, sessionID string) (killSessionResponse, error)
 	Spawn(ctx context.Context, projectID, name, prompt string) (spawnedSession, error)
+	// AddProject creates, opens or clones a project and starts its
+	// orchestrator, like the desktop app's add-project flow.
+	AddProject(ctx context.Context, req dashAddProjectRequest) (dashAddProjectResult, error)
+	// NewChat starts a chat in a project, or a standalone one when projectID
+	// is empty, and returns its session id.
+	NewChat(ctx context.Context, projectID, agent, message string) (string, error)
+	// Conversation reads a session's chat transcript.
+	Conversation(ctx context.Context, sessionID string) (dashConversation, error)
+	// SendChat posts a person's message to a chat session.
+	SendChat(ctx context.Context, sessionID, text string) error
 	// Watch follows the daemon's change stream until ctx ends, reporting
 	// connection state and coalesced change signals on out.
 	Watch(ctx context.Context, project string, out chan<- dashStreamEvent)
