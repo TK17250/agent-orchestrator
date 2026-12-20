@@ -19,6 +19,11 @@ either is a pipe or a file, it exits 1 and suggests `ao status` or
 `ao session ls` for plain or scripted output. There is no `--json` mode; use
 `ao session ls --json` for that.
 
+With the dashboard you can do the everyday desktop-app work without the
+desktop app: add a project (create a new one, open an existing folder, or
+clone from Git), start a new chat in a project or standalone, and chat with
+any session.
+
 ## Layout
 
 ```
@@ -34,7 +39,7 @@ Projects                 │    Session            Kind         Agent       Stat
                          │  ◐ Fix login redirect Worker       codex       Working         …
                          │  ◆ Add rate limiter   Worker       claude-code Awaiting review …
 ──────────────────────────────────────────────────────────────────────────────────────────────
-j/k move · enter details · tab projects · / filter · m message · x kill · n new worker · ? help
+j/k move · enter details · o chat · c new chat · a add project · / filter · m message · x kill · …
 ```
 
 - **Header:** the scope, session counts (working and needing you), who owns
@@ -54,7 +59,13 @@ j/k move · enter details · tab projects · / filter · m message · x kill · 
   agent and model, branch with commit and push state, issue, activity, age,
   each pull request with its state, CI, review decision, unresolved threads
   and link, the session's five newest worker reports, and its three most
-  recent turns.
+  recent turns. `enter` again opens the session's chat.
+- **Chat** (`o`, or `enter` in details): the session's conversation, as in
+  the desktop chat pane: your messages, the agent's replies (with `…` while
+  they stream), messages from orchestrators and automations under their
+  sender's name, and one line per agent activity (commands run, files
+  edited, tool calls, approvals), with failures in red. A composer sits at the
+  bottom. See [Chat](#chat).
 
 ### Status vocabulary
 
@@ -87,6 +98,9 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `m` | Send a message to the selected session |
 | `x` | Kill the selected session (asks first) |
 | `n` | Start a new worker |
+| `c` | Start a new chat (see [New chat](#new-chat)) |
+| `o` | Chat with the selected session (`enter` in details does the same) |
+| `a` | Add a project (see [Add project](#add-project)) |
 | `r` | Refresh now |
 | `?` | Show or hide help |
 | `q`, `ctrl+c` | Quit |
@@ -103,12 +117,71 @@ Actions call the same daemon routes and shared CLI code as their commands:
 | `m` send a message (`enter` sends, `ctrl+j` adds a newline) | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 | `x` kill, after a `y` confirmation | `ao session kill <id>` | `POST /api/v1/sessions/{id}/kill` |
 | `n` new worker with a task name and an optional prompt | `ao spawn --project <id> --name <name> --prompt <prompt>` | `POST /api/v1/sessions`, then `GET /api/v1/sessions/{id}` until the start settles |
+| `a` add project: create new | `ao project add` after creating the folder | `POST /api/v1/projects/initialize` (`create: true`), `POST /api/v1/projects`, `POST /api/v1/orchestrators` |
+| `a` add project: open existing folder | `ao project add --path <dir>` | `POST /api/v1/projects` (after `POST /api/v1/projects/initialize` if you agree to initialize Git), `POST /api/v1/orchestrators` |
+| `a` add project: clone from Git | none | `POST /api/v1/projects/clone`, `POST /api/v1/orchestrators` |
+| `c` new chat in a project | `ao task start --worker <message>` | `POST /api/v1/orchestrators/delegate` |
+| `c` new standalone chat | `ao spawn --standalone --agent <agent> --prompt <message>` | `POST /api/v1/sessions` (no project) |
+| chat: send a message | none | `POST /api/v1/sessions/{id}/conversation/messages` |
+| chat: send to a terminal session | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 
 A new worker goes to the project selected in the sidebar, else the selected
 session's project, else the only project in view. It uses the project's
 configured worker agent; if the project has none, the dashboard shows the
 same error `ao spawn` does. A kill keeps a worktree that has uncommitted
 changes, as `ao session kill` does, and the result line says so.
+
+### Add project
+
+`a` opens the add-project form. `←` / `→` on **Source** picks one of the
+desktop app's three sources; `tab` moves between fields and `enter` on the
+last one adds the project:
+
+- **Create new project:** a folder that must not exist yet. The daemon makes
+  it, runs `git init` and a first commit, and registers it.
+- **Open existing folder:** registers the folder. If it is not a Git
+  repository, or has no commit yet, the dashboard asks before anything
+  happens; `y` lets the daemon initialize Git there and make the first
+  commit, any other key leaves the folder untouched. A folder that is already
+  a project (under any spelling of its path) is opened instead of added
+  twice.
+- **Clone from Git:** a Git URL and the parent folder to clone into.
+
+Paths may start with `~`. Once the project is registered the dashboard starts
+its orchestrator, as the desktop app does, and selects the project in the
+sidebar. If the orchestrator does not start, the project stays registered and
+the error is shown; adding the same folder again with **Open existing folder**
+retries the orchestrator without registering the project twice.
+
+### New chat
+
+`c` opens the new-chat form on its **Message** field. **Project** defaults to
+the project selected in the sidebar (else the selected session's, else the
+only one) and `←` / `→` cycles through the projects and **Standalone (no
+project)**. **Agent** is optional in a project, where it defaults to the
+project's worker agent, and required for a standalone chat, where it starts
+filled in with the agent of your newest session. `enter` on the message
+starts the chat and opens it.
+
+A chat in a project is the desktop's new task: one worker, named from the
+message. A standalone chat is a projectless worker in an Orchestrator-managed
+folder.
+
+### Chat
+
+The chat view reads the newest 120 rows of the session's conversation. It
+starts at the newest message; `pgup` / `pgdn` (or `ctrl+b` / `ctrl+f`) scroll
+back and forth. `enter` sends, `ctrl+j` adds a newline, and `esc` returns to
+the board on that session.
+
+Your message shows at once as `You (sending…)` until the transcript has it.
+A message that could not be sent goes back into the composer with the error.
+While the agent is working the view refreshes every second, otherwise on
+each change event and every 5 seconds.
+
+A session that runs in a terminal (TUI mode) has no chat transcript. Its chat
+view says so, and what you send is typed into its terminal the way `ao send`
+does.
 
 ## Live updates
 
@@ -238,18 +311,26 @@ sessions without a persistent host, as any daemon restart does.
 | PR CI, review and thread counts | `GET /api/v1/sessions/{id}/pr` |
 | Worker reports (details) | `GET /api/v1/reports?projectId=<id>` |
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
+| Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120` |
+| Finding a project already registered for a folder | `GET /api/v1/projects`, `GET /api/v1/projects/{id}` |
 | Change stream | `GET /api/v1/events?after=latest` |
 | Daemon identity and health | `running.json`, `GET /healthz`, `GET /readyz` |
 | Stopping a daemon dash started | `POST /shutdown` |
 
-Session names, reports and turns are untrusted agent output. The dashboard
-removes terminal escape sequences and control characters from every value
-before drawing it.
+Session names, reports, turns and chat messages are untrusted agent output.
+The dashboard removes terminal escape sequences and control characters from
+every value before drawing it; chat messages keep their line breaks and
+indentation.
 
 ## Not yet supported
 
-- Attaching to a session's terminal or chat from the dashboard. Use the
-  desktop app.
+- Attaching to a session's live terminal. Use the desktop app; for chat use
+  the chat view.
+- Answering approvals and questions, attachments, model and effort choice,
+  side chats, and editing earlier messages in the chat view. Use the desktop
+  app or `ao session answer`.
+- Workspace projects (several repositories under one folder) and cloud
+  projects. Use `ao project add --as-workspace` or the desktop app.
 - Archived (terminated) sessions, restore and delete. Use
   `ao session ls --include-terminated`, `ao session restore`, and
   `ao session delete`.

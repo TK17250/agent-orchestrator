@@ -40,7 +40,12 @@ another ao dash is still open, the desktop app has taken it over, or you pass
 --keep-daemon. A daemon that was already running is never stopped. Quitting
 while sessions are mid-turn asks first.
 
-Keys: j/k move, tab switches panes, enter opens details, / filters,
+Without the desktop app you can add a project (create a new one, open an
+existing folder, or clone from Git) and its orchestrator starts, start a new
+chat in a project or standalone, and chat with any session.
+
+Keys: j/k move, tab switches panes, enter opens details, o opens the
+selected session's chat, c starts a new chat, a adds a project, / filters,
 m sends a message, x kills a session (asks first), n starts a worker,
 ? shows help, q quits.
 

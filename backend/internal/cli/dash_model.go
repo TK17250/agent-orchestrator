@@ -34,6 +34,9 @@ const (
 	modeSpawn
 	modeHelp
 	modeQuit
+	modeAddProject
+	modeNewChat
+	modeChat
 )
 
 const (
@@ -112,6 +115,36 @@ type dashModel struct {
 	spawnTarget string
 	killTarget  string
 
+	// Add project: the source picker, its fields, and a pending git-init
+	// question for a folder that is not a repository yet.
+	addSource      dashProjectSource
+	addField       int
+	addPath        textinput.Model
+	addURL         textinput.Model
+	addConfirmInit bool
+	addProblem     string
+	// pendingProjectID moves the sidebar to a project once a refresh lists it.
+	pendingProjectID string
+
+	// New chat: target project ("" for standalone), agent, first message.
+	newChatTarget  string
+	newChatField   int
+	newChatAgent   textinput.Model
+	newChatMessage textarea.Model
+
+	// Chat view for one session.
+	chat          dashConversation
+	chatLoaded    bool
+	chatErr       error
+	chatFetching  bool
+	chatQueued    bool
+	chatLastFetch time.Time
+	chatCompose   textarea.Model
+	chatSending   bool
+	chatPending   string
+	// chatScroll is how many lines the transcript is scrolled up from its end.
+	chatScroll int
+
 	busy     string
 	flash    string
 	flashErr bool
@@ -149,7 +182,14 @@ func newDashModel(ctx context.Context, backend dashBackend, scope string, stream
 		compose:     compose,
 		spawnName:   name,
 		spawnPrompt: newDashTextarea("What should the worker do?"),
+
+		addPath:        newDashInput(projectSourceNew.pathPlaceholder()),
+		addURL:         newDashInput("https://github.com/owner/repo.git"),
+		newChatAgent:   newDashInput("Project default"),
+		newChatMessage: newDashTextarea("What do you want to work on?"),
+		chatCompose:    newDashTextarea("Message the agent"),
 	}
+	m.chatCompose.SetHeight(dashChatComposeHeight)
 	m.layoutInputs()
 	return m
 }
@@ -254,17 +294,21 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dashRefreshMsg:
 		m.refreshScheduled = false
 		cmd := m.startRefresh()
-		return m, cmd
+		chatCmd := m.startChatFetch()
+		return m, tea.Batch(cmd, chatCmd)
 	case dashTickMsg:
 		interval := dashPollLive
 		if !m.live || m.daemonDown {
 			interval = dashPollOffline
 		}
-		var cmd tea.Cmd
+		var cmd, chatCmd tea.Cmd
 		if m.now().Sub(m.lastFetch) >= interval {
 			cmd = m.startRefresh()
 		}
-		return m, tea.Batch(cmd, dashTick())
+		if m.chatPollDue() {
+			chatCmd = m.startChatFetch()
+		}
+		return m, tea.Batch(cmd, chatCmd, dashTick())
 	case dashActionMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -292,6 +336,14 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dashSignalMsg:
 		m.exitChoice = exitAutomatic
 		return m, tea.Quit
+	case dashProjectAddedMsg:
+		return m.applyProjectAdded(msg)
+	case dashChatStartedMsg:
+		return m.applyChatStarted(msg)
+	case dashChatMsg:
+		return m.applyChat(msg)
+	case dashChatSentMsg:
+		return m.applyChatSent(msg)
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
@@ -319,6 +371,14 @@ func (m dashModel) applySnapshot(msg dashSnapshotMsg) (dashModel, tea.Cmd) {
 	m.loaded = true
 	m.snap = msg.snap
 	m.projectCursor = min(m.projectCursor, len(m.projects()))
+	if m.pendingProjectID != "" {
+		for i, p := range m.projects() {
+			if p.ID == m.pendingProjectID {
+				m.projectCursor = i + 1
+				m.pendingProjectID = ""
+			}
+		}
+	}
 	before := m.selectedID
 	m.ensureSelection()
 	if m.detailOpen {
@@ -360,6 +420,12 @@ func (m dashModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleKillKey(keyName)
 	case modeSpawn:
 		return m.handleSpawnKey(msg)
+	case modeAddProject:
+		return m.handleAddProjectKey(msg)
+	case modeNewChat:
+		return m.handleNewChatKey(msg)
+	case modeChat:
+		return m.handleChatKey(msg)
 	}
 	return m.handleBrowseKey(keyName)
 }
@@ -394,6 +460,9 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 			m.focus = paneSessions
 			return m, nil
 		}
+		if m.detailOpen {
+			return m.beginChat()
+		}
 		return m.openDetail()
 	case "esc":
 		switch {
@@ -417,6 +486,12 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 		return m.beginKill()
 	case "n":
 		return m.beginSpawn()
+	case "a":
+		return m.beginAddProject()
+	case "c":
+		return m.beginNewChat()
+	case "o":
+		return m.beginChat()
 	}
 	return m, nil
 }
@@ -739,6 +814,22 @@ func (m dashModel) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.spawnPrompt, cmd = m.spawnPrompt.Update(msg)
 		}
+	case modeAddProject:
+		switch m.addField {
+		case addFieldPath:
+			m.addPath, cmd = m.addPath.Update(msg)
+		case addFieldURL:
+			m.addURL, cmd = m.addURL.Update(msg)
+		}
+	case modeNewChat:
+		switch m.newChatField {
+		case chatFieldAgent:
+			m.newChatAgent, cmd = m.newChatAgent.Update(msg)
+		case chatFieldMessage:
+			m.newChatMessage, cmd = m.newChatMessage.Update(msg)
+		}
+	case modeChat:
+		m.chatCompose, cmd = m.chatCompose.Update(msg)
 	}
 	return m, cmd
 }
@@ -748,6 +839,11 @@ func (m *dashModel) layoutInputs() {
 	m.compose.SetWidth(w)
 	m.spawnPrompt.SetWidth(w)
 	m.spawnName.SetWidth(w)
+	m.addPath.SetWidth(w)
+	m.addURL.SetWidth(w)
+	m.newChatAgent.SetWidth(w)
+	m.newChatMessage.SetWidth(w)
+	m.chatCompose.SetWidth(w)
 	m.filter.SetWidth(max(m.width-4, 10))
 }
 

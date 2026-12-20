@@ -465,6 +465,12 @@ func (m dashModel) renderMain(w, h int) []string {
 		return append(lines, m.renderKill(w)...)
 	case m.mode == modeSpawn:
 		return append(lines, m.renderSpawn(w)...)
+	case m.mode == modeAddProject:
+		return append(lines, m.renderAddProject(w)...)
+	case m.mode == modeNewChat:
+		return append(lines, m.renderNewChat(w)...)
+	case m.mode == modeChat:
+		return append(lines, m.renderChat(w, h-len(lines))...)
 	case !m.loaded:
 		if m.daemonDown {
 			return lines
@@ -543,14 +549,14 @@ func (m dashModel) renderTable(w int) ([]string, int) {
 	if len(projects) == 0 && len(m.snap.Sessions) == 0 {
 		return append(lines,
 			"No projects yet.",
-			dashMuted.Render("Add one with `ao project add --path <repo>`.")), 0
+			dashMuted.Render("Press a to create, open or clone one.")), 0
 	}
 	visible := m.visibleSessions()
 	if len(visible) == 0 {
 		if q := strings.TrimSpace(m.filter.Value()); q != "" {
 			return append(lines, fmt.Sprintf("No sessions match “%s”.", dashClean(q))), 0
 		}
-		return append(lines, "No active sessions.", dashMuted.Render("Press n to start a worker.")), 0
+		return append(lines, "No active sessions.", dashMuted.Render("Press c to start a chat or n to start a worker.")), 0
 	}
 
 	cols := dashTableColumns(w)
@@ -881,6 +887,9 @@ func (m dashModel) renderHelp(w int) []string {
 		{"m", "Send a message to the selected session"},
 		{"x", "Kill the selected session (asks first)"},
 		{"n", "Start a new worker in the selected project"},
+		{"c", "Start a new chat in a project or standalone"},
+		{"o", "Chat with the selected session (enter in details)"},
+		{"a", "Add a project: create new, open a folder, or clone"},
 		{"r", "Refresh now"},
 		{"?", "Show or hide this help"},
 		{"q, ctrl+c", "Quit"},
@@ -921,15 +930,100 @@ func (m dashModel) renderFooter(width int) string {
 		hints = "any key closes help"
 	case modeQuit:
 		hints = "enter stop daemon · k keep it running · esc cancel"
+	case modeAddProject:
+		switch {
+		case m.addConfirmInit:
+			hints = "y initialize Git · any other key cancels"
+		case m.addField == addFieldSource:
+			hints = "←/→ choose · tab next field · esc cancel"
+		default:
+			hints = "tab switch field · enter next / add · esc cancel"
+		}
+	case modeNewChat:
+		if m.newChatField == chatFieldTarget {
+			hints = "←/→ choose project · tab next field · esc cancel"
+		} else {
+			hints = "tab switch field · enter start chat · ctrl+j newline · esc cancel"
+		}
+	case modeChat:
+		hints = "enter send · ctrl+j newline · pgup/pgdn scroll · esc back to board"
 	default:
 		switch {
 		case m.focus == paneProjects:
-			hints = "j/k project · enter sessions · n new worker · / filter · ? help · q quit"
+			hints = "j/k project · enter sessions · a add project · c new chat · n new worker · ? help · q quit"
 		case m.detailOpen:
-			hints = "j/k next session · esc back · m message · x kill · n new worker · ? help · q quit"
+			hints = "j/k next session · esc back · enter chat · m message · x kill · ? help · q quit"
 		default:
-			hints = "j/k move · enter details · tab projects · / filter · m message · x kill · n new worker · ? help · q quit"
+			hints = "j/k move · enter details · o chat · c new chat · a add project · / filter · m message · x kill · n new worker · ? help · q quit"
 		}
 	}
 	return dashMuted.Render(fitText(hints, width))
+}
+
+func dashFieldLabel(text string, active bool) string {
+	if active {
+		return dashBold.Render(text)
+	}
+	return dashMuted.Render(text)
+}
+
+// dashChoice renders a ←/→ picker value.
+func dashChoice(value string, active bool) string {
+	if active {
+		return "  ‹ " + dashBold.Render(value) + " ›"
+	}
+	return "  " + value
+}
+
+func (m dashModel) renderAddProject(w int) []string {
+	if m.addConfirmInit {
+		path := strings.TrimSpace(m.addPath.Value())
+		lines := []string{
+			dashBold.Render(fitText("Initialize Git in "+path+"?", w)),
+			"",
+		}
+		if problem := dashClean(m.addProblem); problem != "" {
+			lines = append(lines, dashMuted.Render(fitText(problem, w)))
+		}
+		return append(lines,
+			dashMuted.Render(fitText("Orchestrator runs `git init` there if needed and makes a first commit, then adds the project.", w)),
+			"",
+			"Press y to initialize and add it; any other key cancels.")
+	}
+	lines := []string{
+		dashBold.Render(fitText("Add project", w)),
+		dashMuted.Render(fitText("Its orchestrator starts once it is added, as in the desktop app.", w)),
+		"",
+		dashFieldLabel("Source", m.addField == addFieldSource),
+		dashChoice(m.addSource.label(), m.addField == addFieldSource),
+		"",
+	}
+	if m.addSource == projectSourceClone {
+		lines = append(lines,
+			dashFieldLabel("Git URL", m.addField == addFieldURL),
+			"  "+m.addURL.View(),
+			"")
+	}
+	return append(lines,
+		dashFieldLabel(m.addSource.pathLabel(), m.addField == addFieldPath),
+		"  "+m.addPath.View())
+}
+
+func (m dashModel) renderNewChat(w int) []string {
+	hint := "Starts a worker with this message, like the desktop's new chat."
+	if m.newChatTarget == dashChatStandalone {
+		hint = "A standalone chat runs in its own folder, outside any project."
+	}
+	return append([]string{
+		dashBold.Render(fitText("New chat", w)),
+		dashMuted.Render(fitText(hint, w)),
+		"",
+		dashFieldLabel("Project", m.newChatField == chatFieldTarget),
+		dashChoice(m.chatTargetLabel(m.newChatTarget), m.newChatField == chatFieldTarget),
+		"",
+		dashFieldLabel("Agent", m.newChatField == chatFieldAgent),
+		"  " + m.newChatAgent.View(),
+		"",
+		dashFieldLabel("Message", m.newChatField == chatFieldMessage),
+	}, strings.Split(m.newChatMessage.View(), "\n")...)
 }

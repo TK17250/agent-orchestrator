@@ -34,6 +34,17 @@ type fakeDashBackend struct {
 	spawnID  string
 	spawnErr error
 	details  []string
+
+	addReqs   []dashAddProjectRequest
+	addRes    func(dashAddProjectRequest) (dashAddProjectResult, error)
+	chats     [][3]string
+	chatID    string
+	chatErr   error
+	conv      dashConversation
+	convErr   error
+	convReads []string
+	chatSent  [][2]string
+	sendErr   error
 }
 
 func (f *fakeDashBackend) Snapshot(context.Context, string) (dashSnapshot, error) {
@@ -73,6 +84,39 @@ func (f *fakeDashBackend) Spawn(_ context.Context, project, name, prompt string)
 }
 
 func (f *fakeDashBackend) Watch(context.Context, string, chan<- dashStreamEvent) {}
+
+func (f *fakeDashBackend) AddProject(_ context.Context, req dashAddProjectRequest) (dashAddProjectResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addReqs = append(f.addReqs, req)
+	if f.addRes == nil {
+		return dashAddProjectResult{}, nil
+	}
+	return f.addRes(req)
+}
+
+func (f *fakeDashBackend) NewChat(_ context.Context, project, agent, message string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.chats = append(f.chats, [3]string{project, agent, message})
+	return f.chatID, f.chatErr
+}
+
+func (f *fakeDashBackend) Conversation(_ context.Context, id string) (dashConversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.convReads = append(f.convReads, id)
+	c := f.conv
+	c.SessionID = id
+	return c, f.convErr
+}
+
+func (f *fakeDashBackend) SendChat(_ context.Context, id, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.chatSent = append(f.chatSent, [2]string{id, text})
+	return f.sendErr
+}
 
 func dashFixture() dashSnapshot {
 	at := func(minutesAgo int) time.Time { return dashTestNow.Add(-time.Duration(minutesAgo) * time.Minute) }
@@ -237,11 +281,11 @@ func TestDashViewNarrowTerminalDropsLowPriorityColumns(t *testing.T) {
 
 func TestDashViewEmptyStates(t *testing.T) {
 	m := newTestDashModel(t, &fakeDashBackend{}, 100, 12)
-	if screen := plainScreen(m); !strings.Contains(screen, "No projects yet.") || !strings.Contains(screen, "ao project add") {
-		t.Fatalf("empty install should point at ao project add:\n%s", screen)
+	if screen := plainScreen(m); !strings.Contains(screen, "No projects yet.") || !strings.Contains(screen, "Press a to create, open or clone one.") {
+		t.Fatalf("empty install should point at the add-project key:\n%s", screen)
 	}
 	m = newTestDashModel(t, &fakeDashBackend{snap: dashSnapshot{Projects: []projectSummary{{ID: "web", Name: "Web"}}}}, 100, 12)
-	if screen := plainScreen(m); !strings.Contains(screen, "No active sessions.") || !strings.Contains(screen, "Press n to start a worker.") {
+	if screen := plainScreen(m); !strings.Contains(screen, "No active sessions.") || !strings.Contains(screen, "Press c to start a chat or n to start a worker.") {
 		t.Fatalf("empty project should offer n:\n%s", screen)
 	}
 }
