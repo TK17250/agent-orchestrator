@@ -21,8 +21,8 @@ either is a pipe or a file, it exits 1 and suggests `ao status` or
 
 With the dashboard you can do the everyday desktop-app work without the
 desktop app: add a project (create a new one, open an existing folder, or
-clone from Git), start a new chat in a project or standalone, and chat with
-any session.
+clone from Git), chat with a project's orchestrator, start a new chat in a
+project or standalone, chat with any session, and change settings.
 
 ## Layout
 
@@ -31,15 +31,15 @@ Agent Orchestrator · All projects               5 sessions · 1 working · 2 ne
 ──────────────────────────────────────────────────────────────────────────────────────────────
 Projects                 │    Session            Kind         Agent       Status          …
 › All projects         5 │ API  2
-  API                  2 │ ›▲ Pick a queue       Worker       claude-code Needs input     …
-  Web app              3 │  ▲ Migrate schema     Worker       codex       CI failing      …
-                         │
-                         │ Web app  3
+  ▸ API                2 │ ›▲ Pick a queue       Worker       claude-code Needs input     …
+  ▾ Web app            3 │  ▲ Migrate schema     Worker       codex       CI failing      …
+    ◐ Fix login redirect │
+    ◆ Add rate limiter   │ Web app  3
                          │  ○ web-orch           Orchestrator claude-code Idle            …
                          │  ◐ Fix login redirect Worker       codex       Working         …
                          │  ◆ Add rate limiter   Worker       claude-code Awaiting review …
 ──────────────────────────────────────────────────────────────────────────────────────────────
-j/k move · enter details · o chat · c new chat · a add project · / filter · m message · x kill · …
+j/k move · enter details · o chat · O orchestrator · c new chat · s settings · / filter · …
 ```
 
 - **Header:** the scope, session counts (working and needing you), who owns
@@ -48,7 +48,10 @@ j/k move · enter details · o chat · c new chat · a add project · / filter �
   while the change stream is attached, `○ Polling` while it is not,
   `● Daemon not reachable` when the daemon is down.
 - **Projects sidebar:** a compact directory, as in the desktop app. Choosing a
-  project scopes the session list to it. It collapses below 60 columns.
+  project scopes the session list to it. `space` shows or hides a project's
+  workers under it, newest first, each with its status glyph; `enter` on a
+  worker opens its chat. Which projects are open is remembered. The sidebar
+  collapses below 60 columns.
 - **Sessions:** grouped by project. Within a project the orchestrator leads
   and workers follow newest first. The order never depends on status, so rows
   do not jump when a session changes state. Columns are session name, kind
@@ -92,7 +95,9 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `j` / `k`, `↓` / `↑` | Move in the focused pane |
 | `g` / `G` | First / last |
 | `tab`, `h` / `l` | Switch between the projects and sessions panes |
-| `enter` | Open session details; on a project, focus its sessions |
+| `enter` | Open session details; on a project, chat with its orchestrator; on a worker in the sidebar, chat with it |
+| `space` | Show or hide a project's workers in the sidebar |
+| `O` | Chat with the project's orchestrator |
 | `esc` | Close details, or clear the filter |
 | `/` | Filter sessions by name, id, branch, agent, status, or PR number (`#42`) |
 | `m` | Send a message to the selected session |
@@ -101,6 +106,8 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `c` | Start a new chat (see [New chat](#new-chat)) |
 | `o` | Chat with the selected session (`enter` in details does the same) |
 | `a` | Add a project (see [Add project](#add-project)) |
+| `s` | Settings (see [Settings](#settings)); on a project in the sidebar, that project's |
+| `t` | Pick a color theme (see [Themes](#themes)) |
 | `r` | Refresh now |
 | `?` | Show or hide help |
 | `q`, `ctrl+c` | Quit |
@@ -122,6 +129,7 @@ Actions call the same daemon routes and shared CLI code as their commands:
 | `a` add project: clone from Git | none | `POST /api/v1/projects/clone`, `POST /api/v1/orchestrators` |
 | `c` new chat in a project | `ao task start --worker <message>` | `POST /api/v1/orchestrators/delegate` |
 | `c` new standalone chat | `ao spawn --standalone --agent <agent> --prompt <message>` | `POST /api/v1/sessions` (no project) |
+| `O` start a missing orchestrator | `ao orchestrator` | `POST /api/v1/orchestrators` |
 | chat: send a message | none | `POST /api/v1/sessions/{id}/conversation/messages` |
 | chat: send to a terminal session | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 
@@ -169,6 +177,18 @@ folder.
 
 ### Chat
 
+#### The orchestrator
+
+`enter` on a project in the sidebar, or `O` anywhere on the board, opens the
+chat with that project's orchestrator (`O` uses the project selected in the
+sidebar, else the selected session's). If none is running, the dashboard
+starts it first. In any chat, `ctrl+o` goes to that session's orchestrator, and
+from an orchestrator to the next project's. Text you have not sent stays with
+its chat. Turn off **Open orchestrator with enter** in Settings to make `enter`
+on a project go to its sessions instead.
+
+#### Reading and sending
+
 The chat view reads the newest 120 rows of the session's conversation. It
 starts at the newest message; `pgup` / `pgdn` (or `ctrl+b` / `ctrl+f`) scroll
 back and forth. `enter` sends, `ctrl+j` adds a newline, and `esc` returns to
@@ -176,17 +196,57 @@ the board on that session.
 
 Your message shows at once as `You (sending…)` until the transcript has it.
 A message that could not be sent goes back into the composer with the error.
-While the agent is working the view refreshes every second, otherwise on
-each change event and every 5 seconds.
+While the agent is working the view refreshes every 2 seconds, otherwise soon
+after it changes and at least every 10 seconds (every second and every 5
+seconds with [resource saving](#resource-use) off).
 
-A session that runs in a terminal (TUI mode) has no chat transcript. Its chat
-view says so, and what you send is typed into its terminal the way `ao send`
-does.
+A session that runs in a terminal (TUI mode) has no live transcript. Its chat
+view says so and shows its 10 most recent turns, and what you send is typed into
+its terminal the way `ao send` does.
+
+## Settings
+
+`s` opens settings. The list on the left has the desktop app's pages and then
+one page per project; `tab` moves between the list and the page, and `[` / `]`
+step through pages. `enter` switches a setting, opens a list of choices, or
+edits text. Text with several lines saves with `ctrl+s`. Changes go to the
+daemon at once, so the desktop app shows them too, and the dashboard says so if
+the daemon kept a different value.
+
+| Page | Settings | Route |
+| --- | --- | --- |
+| General | Default session interface, archive on merge, deleting archived sessions, sharing skills, attribution, canvas, bots, Orchestrator V2; and the dashboard's own theme, navigation and resource settings | `PATCH /api/v1/settings/*` |
+| Agents | Moving accounts at a usage limit, moving sessions to new versions, Claude Code's default permissions and Claude in Chrome, and which agents are installed and signed in | `PATCH /api/v1/settings/*`, `GET /api/v1/agents/readiness` |
+| Notifications | Orchestrator questions and routines | `PATCH /api/v1/settings/orchestrator-notifications` |
+| Computer use | Letting agents use this computer | `PATCH /api/v1/settings/computer-use` |
+| Mobile | Connect mobile (asks first, since it opens a network listener), keep awake, browser control, device credentials, Tailscale, secure pairing | `POST /api/v1/mobile/*` |
+| More | Where to find what is not here: another `ao` command, or the desktop app | none |
+| A project | Name, default branch, session prefix, worker / orchestrator / reviewer agents with model, effort and approval, pull request behavior, issue intake (where enabled), browser, instructions, setup and cleanup steps, environment variables | `PUT /api/v1/projects/{id}/config`, `PUT /api/v1/projects/{id}` for the name |
+
+A project edit changes one field of the saved config and is retried on a fresh
+read if something else changed it meanwhile. A value the text editor could not
+keep exactly, such as instructions with tabs, is not opened for editing.
+
+Settings the desktop app keeps in its own window cannot be changed from here:
+language, window and composer options, sounds, browser profiles, and analytics.
+
+The dashboard's own settings are in `<data dir>/dash/prefs.json`.
+
+### Themes
+
+`t` opens the theme list: the desktop app's 20 themes, plus **Terminal**, the
+default, which keeps your terminal's own background and text colors. Moving
+through the list previews each theme; `enter` keeps it and `esc` goes back.
+**Theme** in Settings chooses Light, Dark or System, which follows your
+terminal's background. A theme sets the terminal's background and text colors
+while the dashboard is open and resets them on exit. The choice is separate from
+the desktop app's.
 
 ## Live updates
 
 The dashboard follows `GET /api/v1/events?after=latest`, the change stream the
-desktop app uses. A burst of changes is coalesced into one refresh. While the
+desktop app uses. A burst of changes is coalesced into one refresh, spaced
+further apart while agents work (see [Resource use](#resource-use)). While the
 stream is attached the dashboard also refreshes every 30 seconds as a safety
 net; while it is down, or the daemon is unreachable, it polls every 3 seconds
 and reconnects to the stream with backoff.
@@ -200,6 +260,27 @@ the daemon still accepts new connections. A daemon that is shutting down
 closes its listener at once but keeps serving open streams until its graceful
 timeout, so an open stream would hold it up. When two checks fail in a row the
 dashboard drops the stream and reconnects to whichever daemon runs next.
+
+### Resource use
+
+Working agents publish many changes a second. While any session is working, the
+dashboard leaves the CPU to them (**Save resources** in Settings: While agents
+work, Always, or Never):
+
+| State | Board refresh after a change |
+| --- | --- |
+| Board or settings on screen | at most every 3 seconds |
+| A chat on screen | at most every 10 seconds; the chat itself reads on its own schedule |
+| Terminal in the background, where the terminal reports focus | at most every 15 seconds; returning refreshes at once |
+
+It also redraws only when something visible changed, and reads a pull request's
+CI and review details again only when its facts change or after 25 seconds.
+
+**Sleep idle chat agents** goes further and stops the agent process of a worker
+chat that sits idle; it starts again with the next message. The daemon forgets
+this when it restarts, so the dashboard turns it on again when it connects. The
+desktop app sets the same switch from its Developer mode when it starts, so the
+last one to set it wins.
 
 ## Daemon lifecycle
 

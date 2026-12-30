@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -10,7 +11,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Semantic colours from DESIGN.md "Operational state and color". Every
+// Semantic colours from DESIGN.md "Operational state and color", repainted by
+// dashApplyTheme. Every
 // coloured glyph is paired with a distinct shape and a text label, so colour
 // never carries meaning alone.
 var (
@@ -23,6 +25,7 @@ var (
 	dashColorFailure  = lipgloss.Color("#ef4444")
 	dashColorMuted    = lipgloss.Color("#8a8a8a")
 	dashColorSelected = lipgloss.Color("#2b3140")
+	dashColorAccent   = lipgloss.Color("#338ad3")
 
 	dashMuted = lipgloss.NewStyle().Foreground(dashColorMuted)
 	dashBold  = lipgloss.NewStyle().Bold(true)
@@ -303,10 +306,29 @@ func (m dashModel) bodyHeight() int {
 	return max(m.height-4, 3)
 }
 
+// dashFrameMaxAge bounds a reused frame, so ages such as "2m ago" stay right.
+const dashFrameMaxAge = 15 * time.Second
+
+// dashFrame is the last drawn screen. Working agents publish many changes a
+// second, and drawing costs far more than handling them.
+type dashFrame struct {
+	valid bool
+	at    time.Time
+	view  tea.View
+}
+
 // View renders the full screen in the alternate buffer.
 func (m dashModel) View() tea.View {
+	if m.frame.valid && m.now().Sub(m.frame.at) < dashFrameMaxAge {
+		return m.frame.view
+	}
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	v.ReportFocus = true
+	if m.canvasReady {
+		v.BackgroundColor, v.ForegroundColor = m.canvasBG, m.canvasFG
+	}
+	*m.frame = dashFrame{valid: true, at: m.now(), view: v}
 	return v
 }
 
@@ -394,41 +416,45 @@ func (m dashModel) renderHeader(width int) string {
 }
 
 func (m dashModel) renderSidebar(w, h int) []string {
-	counts := map[string]int{}
-	for _, s := range m.snap.Sessions {
-		counts[s.ProjectID]++
-	}
-	type item struct {
-		label string
-		count int
+	if m.mode == modeSettings {
+		return m.renderSettingsNav(w, h)
 	}
 	projects := m.projects()
-	items := make([]item, 0, 1+len(projects))
-	items = append(items, item{"All projects", len(m.snap.Sessions)})
-	for _, p := range projects {
-		items = append(items, item{dashProjectName(p), counts[p.ID]})
-	}
-	lines := make([]string, 0, 1+len(items))
-	lines = append(lines, dashMuted.Render("Projects"))
-	for i, it := range items {
-		selected := i == m.projectCursor
-		cursor := " "
-		if selected {
-			cursor = "›"
+	lines := []string{dashMuted.Render("Projects")}
+	rows := m.sidebarRows()
+	at := m.sidebarIndex(rows)
+	for i, row := range rows {
+		cursor, base := " ", dashPlain
+		if i == at {
+			cursor, base = "›", dashBold
+			if m.focus == paneProjects {
+				base = base.Background(dashColorSelected)
+			}
 		}
-		count := fmt.Sprint(it.count)
-		labelW := w - 2 - len(count) - 1
-		text := cursor + " " + fitText(it.label, labelW) + " " + count
-		style := dashPlain
-		switch {
-		case selected && m.focus == paneProjects:
-			style = style.Background(dashColorSelected).Bold(true)
-		case selected:
-			style = style.Bold(true)
+		if row.session.ID != "" {
+			tone := dashIndicator(row.session)
+			glyph := tone.style().Inherit(base)
+			lines = append(lines, base.Render(cursor+"   ")+glyph.Render(tone.glyph())+base.Render(" "+fitText(dashSessionTitle(row.session), w-6)))
+			continue
 		}
-		lines = append(lines, style.Render(fitText(text, w)))
+		label, count := "All projects", len(m.snap.Sessions)
+		if row.project > 0 {
+			p := projects[row.project-1]
+			marker := "▸"
+			if m.expanded(p.ID) {
+				marker = "▾"
+			}
+			label, count = marker+" "+dashProjectName(p), 0
+			for _, s := range m.snap.Sessions {
+				if s.ProjectID == p.ID {
+					count++
+				}
+			}
+		}
+		n := fmt.Sprint(count)
+		lines = append(lines, base.Render(fitText(cursor+" "+fitText(label, w-3-len(n))+" "+n, w)))
 	}
-	return clipLines(lines, h, max(m.projectCursor+1, 0))
+	return clipLines(lines, h, at+1)
 }
 
 // clipLines returns at most h lines, scrolled so that line keep is visible.
@@ -455,6 +481,8 @@ func (m dashModel) renderMain(w, h int) []string {
 		lines = append(lines, lipgloss.NewStyle().Foreground(dashColorFailure).Render("Refresh failed: "+dashClean(m.fetchErr.Error())), "")
 	}
 	switch {
+	case m.mode == modeSettings:
+		return m.renderSettings(w, h)
 	case m.mode == modeHelp:
 		return append(lines, m.renderHelp(w)...)
 	case m.mode == modeQuit:
@@ -881,7 +909,9 @@ func (m dashModel) renderHelp(w int) []string {
 		{"j / k, ↓ / ↑", "Move in the focused pane"},
 		{"g / G", "First / last"},
 		{"tab, h / l", "Switch between projects and sessions"},
-		{"enter", "Open session details (sessions) or focus sessions (projects)"},
+		{"enter", "Open session details; on a project, chat with its orchestrator"},
+		{"space", "Show or hide a project's workers in the sidebar"},
+		{"O", "Chat with the project's orchestrator, starting it if needed"},
 		{"esc", "Close details or clear the filter"},
 		{"/", "Filter sessions by name, id, branch, agent, status or PR"},
 		{"m", "Send a message to the selected session"},
@@ -890,6 +920,8 @@ func (m dashModel) renderHelp(w int) []string {
 		{"c", "Start a new chat in a project or standalone"},
 		{"o", "Chat with the selected session (enter in details)"},
 		{"a", "Add a project: create new, open a folder, or clone"},
+		{"s", "Settings (on a project in the sidebar, that project's)"},
+		{"t", "Pick a color theme"},
 		{"r", "Refresh now"},
 		{"?", "Show or hide this help"},
 		{"q, ctrl+c", "Quit"},
@@ -946,15 +978,38 @@ func (m dashModel) renderFooter(width int) string {
 			hints = "tab switch field · enter start chat · ctrl+j newline · esc cancel"
 		}
 	case modeChat:
-		hints = "enter send · ctrl+j newline · pgup/pgdn scroll · esc back to board"
+		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · pgup/pgdn scroll · esc back"
+	case modeSettings:
+		switch {
+		case m.settings.saving:
+			hints = "Saving…"
+		case m.settings.edit == editPick:
+			hints = "j/k move · enter choose · esc cancel"
+		case m.settings.edit == editText:
+			hints = "enter save · esc cancel"
+		case m.settings.edit == editLines:
+			hints = "ctrl+s save · enter newline · esc cancel"
+		case m.settings.edit == editConfirm:
+			hints = "y turn on · any other key cancels"
+		case m.settings.nav:
+			hints = "j/k page · enter open · esc close settings"
+		default:
+			hints = "j/k move · enter change · tab pages · [ / ] previous / next page · esc close settings"
+		}
 	default:
 		switch {
 		case m.focus == paneProjects:
-			hints = "j/k project · enter sessions · a add project · c new chat · n new worker · ? help · q quit"
+			enter := "sessions"
+			if m.sidebarSession != "" {
+				enter = "chat"
+			} else if m.projectCursor > 0 && m.prefs.OpenOrchestrator {
+				enter = "chat with orchestrator"
+			}
+			hints = "j/k move · enter " + enter + " · space workers · tab sessions · s settings · a add project · n new worker · ? help · q quit"
 		case m.detailOpen:
 			hints = "j/k next session · esc back · enter chat · m message · x kill · ? help · q quit"
 		default:
-			hints = "j/k move · enter details · o chat · c new chat · a add project · / filter · m message · x kill · n new worker · ? help · q quit"
+			hints = "j/k move · enter details · o chat · O orchestrator · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
 		}
 	}
 	return dashMuted.Render(fitText(hints, width))

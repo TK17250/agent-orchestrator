@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -44,10 +45,12 @@ Without the desktop app you can add a project (create a new one, open an
 existing folder, or clone from Git) and its orchestrator starts, start a new
 chat in a project or standalone, and chat with any session.
 
-Keys: j/k move, tab switches panes, enter opens details, o opens the
-selected session's chat, c starts a new chat, a adds a project, / filters,
-m sends a message, x kills a session (asks first), n starts a worker,
-? shows help, q quits.
+Keys: j/k move, tab switches panes, enter opens details, or a project's
+orchestrator chat in the sidebar, space shows a project's workers there, O chats
+with the orchestrator, o opens the selected session's chat, c starts a new chat,
+a adds a project, s opens settings, t picks a theme, / filters, m sends a
+message, x kills a session (asks first), n starts a worker, ? shows help,
+q quits.
 
 The dashboard needs an interactive terminal. For plain or scripted output use
 ` + "`ao status`" + ` or ` + "`ao session ls`" + `.`,
@@ -61,6 +64,9 @@ The dashboard needs an interactive terminal. For plain or scripted output use
 	cmd.Flags().BoolVar(&opts.keepDaemon, "keep-daemon", false, "Leave a daemon that ao dash started running after quitting")
 	return cmd
 }
+
+// dashFPS caps repaints; Bubble Tea's default wakes the CPU 60 times a second.
+const dashFPS = 20
 
 // dashSignalGrace bounds how long a signalled dashboard may take to quit
 // before it is killed; the terminal may already be gone.
@@ -80,7 +86,7 @@ func (c *commandContext) runDash(ctx context.Context, opts dashOptions) error {
 		daemon.Close()
 		return err
 	}
-	backend := httpDashBackend{c: c, daemon: daemon}
+	backend := httpDashBackend{c: c, daemon: daemon, prs: &dashPRCache{}}
 	first, err := backend.Snapshot(ctx, opts.project)
 	if err != nil {
 		// An unknown project must not leave behind a daemon this run started.
@@ -94,10 +100,14 @@ func (c *commandContext) runDash(ctx context.Context, opts dashOptions) error {
 
 	model := newDashModel(runCtx, backend, opts.project, stream, c.deps.Now).seeded(first)
 	model.planQuit = daemon.Plan
+	model.prefsPath = filepath.Join(daemon.root, dashPrefsFileName)
+	model.prefs = loadDashPrefs(model.prefsPath)
+	model.applyTheme()
 	program := tea.NewProgram(model,
 		tea.WithContext(runCtx),
 		tea.WithInput(c.deps.In),
 		tea.WithOutput(c.deps.Out),
+		tea.WithFPS(dashFPS),
 		// dash handles signals itself so SIGTERM and SIGHUP reach the same
 		// exit path as q; Bubble Tea would quit on SIGTERM and ignore SIGHUP.
 		tea.WithoutSignalHandler(),

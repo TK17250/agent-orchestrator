@@ -45,6 +45,11 @@ type fakeDashBackend struct {
 	convReads []string
 	chatSent  [][2]string
 	sendErr   error
+
+	orchestrated []string
+	pages        []string
+	settings     []dashSetting
+	sleeps       []bool
 }
 
 func (f *fakeDashBackend) Snapshot(context.Context, string) (dashSnapshot, error) {
@@ -81,6 +86,27 @@ func (f *fakeDashBackend) Spawn(_ context.Context, project, name, prompt string)
 	defer f.mu.Unlock()
 	f.spawned = append(f.spawned, [3]string{project, name, prompt})
 	return spawnedSession{ID: f.spawnID}, f.spawnErr
+}
+
+func (f *fakeDashBackend) StartOrchestrator(_ context.Context, project string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.orchestrated = append(f.orchestrated, project)
+	return project + "-orch", nil
+}
+
+func (f *fakeDashBackend) Settings(_ context.Context, page string) ([]dashSetting, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pages = append(f.pages, page)
+	return f.settings, nil
+}
+
+func (f *fakeDashBackend) SleepIdleChats(_ context.Context, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sleeps = append(f.sleeps, on)
+	return nil
 }
 
 func (f *fakeDashBackend) Watch(context.Context, string, chan<- dashStreamEvent) {}
@@ -205,8 +231,8 @@ func TestDashViewRendersSessionsGroupedByProject(t *testing.T) {
 		"5 sessions · 1 working · 2 need you   ○ Polling",
 		"Projects",
 		"› All projects",
-		"  API",
-		"  Web app",
+		"  ▸ API",
+		"  ▸ Web app",
 		"Session",
 		"Status",
 		"Branch",
@@ -702,14 +728,14 @@ func TestReadDashEventsSignalsRelevantChangesOnly(t *testing.T) {
 		"id: 7", "event: session_created", `data: {"seq":7,"projectId":"","type":"session_created"}`, "",
 	}, "\n") + "\n"
 	count := 0
-	if err := readDashEvents(strings.NewReader(body), "", func() { count++ }); err != nil {
+	if err := readDashEvents(strings.NewReader(body), "", func(string) { count++ }); err != nil {
 		t.Fatal(err)
 	}
 	if count != 3 {
 		t.Fatalf("unscoped changes = %d, want 3 (cursor and heartbeat carry no change)", count)
 	}
 	count = 0
-	if err := readDashEvents(strings.NewReader(body), "web", func() { count++ }); err != nil {
+	if err := readDashEvents(strings.NewReader(body), "web", func(string) { count++ }); err != nil {
 		t.Fatal(err)
 	}
 	if count != 2 {

@@ -59,7 +59,7 @@ func TestDashChatShowsTranscript(t *testing.T) {
 		"  Status?",
 		"  · Ran: go test ./... …",
 		"  · Edited: queue.go (failed)",
-		"enter send · ctrl+j newline · pgup/pgdn scroll · esc back to board",
+		"enter send · ctrl+j newline · ctrl+o orchestrator · pgup/pgdn scroll · esc back",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -169,6 +169,10 @@ func TestDashChatPollsFasterWhileTheAgentWorks(t *testing.T) {
 	m := openTestChat(t, backend, "o")
 	m.now = func() time.Time { return now }
 	m.chatLastFetch = now.Add(-dashChatPollBusy)
+	if m.chatPollDue() {
+		t.Fatalf("a chat should be read less often while agents work")
+	}
+	m.prefs.SaveResources = dashSaveNever
 	if !m.chatPollDue() {
 		t.Fatalf("a busy chat should be read every %s", dashChatPollBusy)
 	}

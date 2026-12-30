@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -36,6 +38,13 @@ type dashBackend interface {
 	Conversation(ctx context.Context, sessionID string) (dashConversation, error)
 	// SendChat posts a person's message to a chat session.
 	SendChat(ctx context.Context, sessionID, text string) error
+	// StartOrchestrator starts a project's orchestrator, or returns the running
+	// one, and returns its session id.
+	StartOrchestrator(ctx context.Context, projectID string) (string, error)
+	// Settings reads one page of the settings view.
+	Settings(ctx context.Context, page string) ([]dashSetting, error)
+	// SleepIdleChats sets whether idle chat agents are stopped to free memory.
+	SleepIdleChats(ctx context.Context, on bool) error
 	// Watch follows the daemon's change stream until ctx ends, reporting
 	// connection state and coalesced change signals on out.
 	Watch(ctx context.Context, project string, out chan<- dashStreamEvent)
@@ -114,6 +123,8 @@ type dashStreamEvent struct {
 	Connected bool
 	// Changed reports that the daemon published a relevant change.
 	Changed bool
+	// SessionID is the changed session, "" when the change names none.
+	SessionID string
 }
 
 const (
@@ -127,6 +138,58 @@ type httpDashBackend struct {
 	c *commandContext
 	// daemon, when set, reports the daemon role for the header.
 	daemon *dashDaemon
+	// prs, when set, reuses PR summaries between refreshes.
+	prs *dashPRCache
+}
+
+// dashPRCacheTTL keeps a summary shorter than dashPollLive, so every
+// safety-net refresh still reads it again.
+const dashPRCacheTTL = 25 * time.Second
+
+// dashPRCache keeps each session's PR summaries while its PR facts in the
+// session list are unchanged, so a refresh is not one more request per PR.
+type dashPRCache struct {
+	mu      sync.Mutex
+	entries map[string]dashPRCacheEntry
+}
+
+type dashPRCacheEntry struct {
+	facts     []sessionPRDTO
+	summaries []sessionPRSummaryDTO
+	at        time.Time
+}
+
+func (b httpDashBackend) prSummaries(ctx context.Context, sessions []sessionDTO) (map[string][]sessionPRSummaryDTO, error) {
+	if b.prs == nil {
+		return b.c.listSessionPRSummaries(ctx, sessions)
+	}
+	now := b.c.deps.Now()
+	b.prs.mu.Lock()
+	defer b.prs.mu.Unlock()
+	out := map[string][]sessionPRSummaryDTO{}
+	entries := make(map[string]dashPRCacheEntry, len(b.prs.entries))
+	var stale []sessionDTO
+	for _, s := range sessions {
+		if len(s.PRs) == 0 {
+			continue
+		}
+		if e, ok := b.prs.entries[s.ID]; ok && now.Sub(e.at) < dashPRCacheTTL && slices.Equal(e.facts, s.PRs) {
+			entries[s.ID], out[s.ID] = e, e.summaries
+			continue
+		}
+		stale = append(stale, s)
+	}
+	fresh, err := b.c.listSessionPRSummaries(ctx, stale)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range stale {
+		if prs, ok := fresh[s.ID]; ok {
+			entries[s.ID], out[s.ID] = dashPRCacheEntry{facts: s.PRs, summaries: prs, at: now}, prs
+		}
+	}
+	b.prs.entries = entries
+	return out, nil
 }
 
 func (b httpDashBackend) Snapshot(ctx context.Context, project string) (dashSnapshot, error) {
@@ -163,7 +226,7 @@ func (b httpDashBackend) Snapshot(ctx context.Context, project string) (dashSnap
 	for _, s := range list.Sessions {
 		base = append(base, s.sessionDTO)
 	}
-	summaries, err := b.c.listSessionPRSummaries(ctx, base)
+	summaries, err := b.prSummaries(ctx, base)
 	if err != nil {
 		return dashSnapshot{}, err
 	}
@@ -309,10 +372,10 @@ func (b httpDashBackend) streamOnce(ctx context.Context, project string, out cha
 		return ctx.Err()
 	}
 	go dashWatchListener(streamCtx, cancel, base)
-	return readDashEvents(resp.Body, project, func() {
+	return readDashEvents(resp.Body, project, func(sessionID string) {
 		// A full buffer already holds a pending change; dropping is coalescing.
 		select {
-		case out <- dashStreamEvent{Connected: true, Changed: true}:
+		case out <- dashStreamEvent{Connected: true, Changed: true, SessionID: sessionID}:
 		default:
 		}
 	})
@@ -363,7 +426,7 @@ func dashWatchListener(ctx context.Context, cancel context.CancelFunc, base stri
 // readDashEvents parses an SSE body and calls changed for each data event that
 // is relevant to project (all projects when empty). Cursor and heartbeat
 // frames carry no change.
-func readDashEvents(body io.Reader, project string, changed func()) error {
+func readDashEvents(body io.Reader, project string, changed func(sessionID string)) error {
 	reader := bufio.NewReader(body)
 	var name, data string
 	for {
@@ -371,8 +434,10 @@ func readDashEvents(body io.Reader, project string, changed func()) error {
 		line = strings.TrimRight(line, "\r\n")
 		switch {
 		case line == "":
-			if name != "" && name != "heartbeat" && name != "cursor" && dashEventInScope(data, project) {
-				changed()
+			if name != "" && name != "heartbeat" && name != "cursor" {
+				if sessionID, ok := dashEventInScope(data, project); ok {
+					changed(sessionID)
+				}
 			}
 			name, data = "", ""
 		case strings.HasPrefix(line, "event:"):
@@ -389,17 +454,17 @@ func readDashEvents(body io.Reader, project string, changed func()) error {
 	}
 }
 
-func dashEventInScope(data, project string) bool {
-	if project == "" {
-		return true
-	}
+// dashEventInScope reports whether a change concerns project (all projects when
+// empty) and which session it names.
+func dashEventInScope(data, project string) (sessionID string, ok bool) {
 	var ev struct {
 		ProjectID string `json:"projectId"`
+		SessionID string `json:"sessionId"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil || ev.ProjectID == "" {
-		return true
+	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+		return "", true
 	}
-	return ev.ProjectID == project
+	return ev.SessionID, project == "" || ev.ProjectID == "" || ev.ProjectID == project
 }
 
 func dashEmit(ctx context.Context, out chan<- dashStreamEvent, ev dashStreamEvent) bool {

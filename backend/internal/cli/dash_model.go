@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +40,7 @@ const (
 	modeAddProject
 	modeNewChat
 	modeChat
+	modeSettings
 )
 
 const (
@@ -48,6 +52,13 @@ const (
 	// dashDebounce coalesces a burst of change events into one refresh.
 	dashDebounce     = 250 * time.Millisecond
 	dashFetchTimeout = 15 * time.Second
+	// While saving resources, change-driven refreshes keep this distance.
+	dashSaveGap           = 3 * time.Second
+	dashSaveGapChat       = 10 * time.Second
+	dashSaveGapBackground = 15 * time.Second
+	dashTickEvery         = time.Second
+	dashTickSaving        = 3 * time.Second
+	dashTickBackground    = 5 * time.Second
 )
 
 type (
@@ -75,6 +86,8 @@ type (
 	// dashSignalMsg asks the dashboard to quit because of a signal (SIGTERM,
 	// SIGHUP when the terminal closes): there is no one left to ask.
 	dashSignalMsg struct{}
+	// dashNoticeMsg reports a background failure in the footer.
+	dashNoticeMsg struct{ text string }
 )
 
 type dashModel struct {
@@ -100,7 +113,9 @@ type dashModel struct {
 
 	focus         dashPane
 	projectCursor int // 0 is "All projects"; i is projects()[i-1]
-	selectedID    string
+	// sidebarSession is the worker row under the sidebar cursor, "" on a project.
+	sidebarSession string
+	selectedID     string
 
 	detailOpen    bool
 	detail        dashDetail
@@ -145,6 +160,32 @@ type dashModel struct {
 	// chatScroll is how many lines the transcript is scrolled up from its end.
 	chatScroll int
 
+	// chatFromSidebar returns to the sidebar when the chat closes.
+	chatFromSidebar bool
+	// chatStale is set when the open chat changed since it was last read.
+	chatStale bool
+	// chatDrafts keeps unsent text per session while another chat is open.
+	chatDrafts map[string]string
+
+	settings  dashSettingsState
+	prefs     dashPrefs
+	prefsPath string
+
+	// termLight is the terminal's own background; canvasReady holds the theme's
+	// background back until the terminal has reported it.
+	termLight          bool
+	canvasReady        bool
+	canvasBG, canvasFG color.Color
+
+	frame      *dashFrame
+	transcript *dashTranscript
+
+	// blurred reports that the terminal lost focus, where it says so.
+	blurred bool
+	// refreshForeign is set while every pending change is for a session other
+	// than the open chat's.
+	refreshForeign bool
+
 	busy     string
 	flash    string
 	flashErr bool
@@ -188,7 +229,14 @@ func newDashModel(ctx context.Context, backend dashBackend, scope string, stream
 		newChatAgent:   newDashInput("Project default"),
 		newChatMessage: newDashTextarea("What do you want to work on?"),
 		chatCompose:    newDashTextarea("Message the agent"),
+
+		frame:      &dashFrame{},
+		transcript: &dashTranscript{},
+
+		settings: newDashSettingsState(),
+		prefs:    defaultDashPrefs(),
 	}
+	m.applyTheme()
 	m.chatCompose.SetHeight(dashChatComposeHeight)
 	m.layoutInputs()
 	return m
@@ -207,15 +255,67 @@ func newDashTextarea(placeholder string) textarea.Model {
 }
 
 func (m dashModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{dashTick(), m.waitStream()}
+	cmds := []tea.Cmd{m.tick(), m.waitStream(), tea.RequestBackgroundColor, m.sleepIdleChats()}
 	if !m.loaded {
 		cmds = append(cmds, m.fetchSnapshot())
 	}
 	return tea.Batch(cmds...)
 }
 
-func dashTick() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return dashTickMsg(t) })
+// sleepIdleChats turns the daemon's idle-chat sleep on again, since a daemon
+// forgets it when it restarts.
+func (m dashModel) sleepIdleChats() tea.Cmd {
+	if !m.prefs.SleepIdleChats {
+		return nil
+	}
+	backend, ctx := m.backend, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, dashFetchTimeout)
+		defer cancel()
+		if err := backend.SleepIdleChats(ctx, true); err != nil {
+			return dashNoticeMsg{text: "Could not turn on sleep for idle chats: " + err.Error()}
+		}
+		return nil
+	}
+}
+
+// saving reports whether the dashboard should hold back for working agents.
+func (m dashModel) saving() bool {
+	switch m.prefs.SaveResources {
+	case dashSaveAlways:
+		return true
+	case dashSaveNever:
+		return false
+	}
+	return slices.ContainsFunc(m.snap.Sessions, func(s dashSession) bool { return s.Activity.State == "active" })
+}
+
+// refreshDelay is how long a change waits before the board is read again.
+func (m dashModel) refreshDelay() time.Duration {
+	if !m.saving() {
+		return dashDebounce
+	}
+	gap := dashSaveGap
+	switch {
+	case m.blurred:
+		gap = dashSaveGapBackground
+	case m.mode == modeChat:
+		gap = dashSaveGapChat
+	}
+	return max(gap-m.now().Sub(m.lastFetch), dashDebounce)
+}
+
+func (m dashModel) tick() tea.Cmd {
+	every := dashTickEvery
+	if m.saving() {
+		switch {
+		case m.blurred:
+			every = dashTickBackground
+		case m.mode != modeChat:
+			every = dashTickSaving
+		}
+	}
+	return tea.Tick(every, func(t time.Time) tea.Msg { return dashTickMsg(t) })
 }
 
 func (m dashModel) waitStream() tea.Cmd {
@@ -264,7 +364,28 @@ func (m *dashModel) startRefresh() tea.Cmd {
 	return m.fetchSnapshot()
 }
 
+// keepsFrame reports whether msg leaves the screen as it is.
+func (m dashModel) keepsFrame(msg tea.Msg) bool {
+	switch msg := msg.(type) {
+	case dashStreamMsg:
+		return msg.Connected == m.live
+	case dashTickMsg:
+		return m.canvasReady
+	case dashRefreshMsg:
+		return true
+	case dashSnapshotMsg:
+		return msg.err == nil && m.loaded && !m.daemonDown && m.fetchErr == nil && !m.detailOpen &&
+			m.pendingProjectID == "" && reflect.DeepEqual(msg.snap, m.snap)
+	case dashChatMsg:
+		return msg.err == nil && m.chatErr == nil && m.chatLoaded && m.chatPending == "" && reflect.DeepEqual(msg.conv, m.chat)
+	}
+	return false
+}
+
 func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if !m.keepsFrame(msg) {
+		m.frame.valid = false
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -286,17 +407,30 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dashStreamMsg:
 		m.live = msg.Connected
 		var cmd tea.Cmd
+		foreign := msg.Changed && msg.SessionID != "" && msg.SessionID != m.chat.SessionID
+		if msg.Changed && !foreign {
+			m.chatStale = true
+		}
+		if msg.Changed && m.refreshScheduled {
+			m.refreshForeign = m.refreshForeign && foreign
+		}
 		if msg.Changed && !m.refreshScheduled {
 			m.refreshScheduled = true
-			cmd = tea.Tick(dashDebounce, func(time.Time) tea.Msg { return dashRefreshMsg{} })
+			m.refreshForeign = foreign
+			cmd = tea.Tick(m.refreshDelay(), func(time.Time) tea.Msg { return dashRefreshMsg{} })
 		}
 		return m, tea.Batch(cmd, m.waitStream())
 	case dashRefreshMsg:
 		m.refreshScheduled = false
 		cmd := m.startRefresh()
-		chatCmd := m.startChatFetch()
+		var chatCmd tea.Cmd
+		if !m.refreshForeign {
+			chatCmd = m.startChatFetch()
+		}
+		m.refreshForeign = false
 		return m, tea.Batch(cmd, chatCmd)
 	case dashTickMsg:
+		m.canvasReady = true
 		interval := dashPollLive
 		if !m.live || m.daemonDown {
 			interval = dashPollOffline
@@ -308,7 +442,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.chatPollDue() {
 			chatCmd = m.startChatFetch()
 		}
-		return m, tea.Batch(cmd, chatCmd, dashTick())
+		return m, tea.Batch(cmd, chatCmd, m.tick())
 	case dashActionMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -344,6 +478,32 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyChat(msg)
 	case dashChatSentMsg:
 		return m.applyChatSent(msg)
+	case dashSettingsMsg:
+		return m.applySettings(msg)
+	case dashSettingSavedMsg:
+		return m.applySettingSaved(msg)
+	case dashNoticeMsg:
+		m.setFlash(msg.text, true)
+		return m, nil
+	case tea.BackgroundColorMsg:
+		// Once the theme's background is painted the terminal reports that one.
+		if !m.canvasReady {
+			m.termLight = !msg.IsDark()
+			m.canvasReady = true
+			m.applyTheme()
+		}
+		return m, nil
+	case tea.BlurMsg:
+		m.blurred = true
+		return m, nil
+	case tea.FocusMsg:
+		if !m.blurred {
+			return m, nil
+		}
+		m.blurred = false
+		cmd := m.startRefresh()
+		chatCmd := m.startChatFetch()
+		return m, tea.Batch(cmd, chatCmd)
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
@@ -366,6 +526,9 @@ func (m dashModel) applySnapshot(msg dashSnapshotMsg) (dashModel, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 	}
+	if m.daemonDown {
+		cmds = append(cmds, m.sleepIdleChats())
+	}
 	m.daemonDown = false
 	m.fetchErr = nil
 	m.loaded = true
@@ -381,6 +544,9 @@ func (m dashModel) applySnapshot(msg dashSnapshotMsg) (dashModel, tea.Cmd) {
 	}
 	before := m.selectedID
 	m.ensureSelection()
+	if m.sidebarSession != "" && m.sidebarSession != m.selectedID {
+		m.sidebarSession = ""
+	}
 	if m.detailOpen {
 		if sess, ok := m.selected(); ok {
 			if sess.ID != before {
@@ -426,6 +592,8 @@ func (m dashModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleNewChatKey(msg)
 	case modeChat:
 		return m.handleChatKey(msg)
+	case modeSettings:
+		return m.handleSettingsKey(msg)
 	}
 	return m.handleBrowseKey(keyName)
 }
@@ -457,6 +625,12 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 		return m.move(1 << 20)
 	case "enter":
 		if m.focus == paneProjects {
+			switch {
+			case m.sidebarSession != "":
+				return m.beginChat()
+			case m.projectCursor > 0 && m.prefs.OpenOrchestrator:
+				return m.beginOrchestratorChat()
+			}
 			m.focus = paneSessions
 			return m, nil
 		}
@@ -492,21 +666,43 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 		return m.beginNewChat()
 	case "o":
 		return m.beginChat()
+	case "O":
+		return m.beginOrchestratorChat()
+	case "space":
+		if m.focus == paneProjects {
+			return m.toggleProject(), nil
+		}
+	case "s", ",":
+		page := dashPageGeneral
+		if projects := m.projects(); m.focus == paneProjects && m.projectCursor > 0 && m.projectCursor <= len(projects) {
+			page = dashPageProject + projects[m.projectCursor-1].ID
+		}
+		return m.openSettings(page, false)
+	case "t":
+		next, cmd := m.openSettings(dashPageGeneral, false)
+		if opened, ok := next.(dashModel); ok {
+			next, _ = opened.activateSetting()
+		}
+		return next, cmd
 	}
 	return m, nil
 }
 
 func (m dashModel) move(delta int) (tea.Model, tea.Cmd) {
 	if m.focus == paneProjects {
-		next := clampInt(m.projectCursor+delta, 0, len(m.projects()))
-		if next != m.projectCursor {
-			m.projectCursor = next
+		rows := m.sidebarRows()
+		at := m.sidebarIndex(rows)
+		next := clampInt(at+delta, 0, len(rows)-1)
+		if next != at {
+			m.projectCursor = rows[next].project
+			m.sidebarSession = rows[next].session.ID
 			m.detailOpen = false
-			m.selectedID = ""
+			m.selectedID = m.sidebarSession
 			m.ensureSelection()
 		}
 		return m, nil
 	}
+	m.sidebarSession = ""
 	visible := m.visibleSessions()
 	if len(visible) == 0 {
 		return m, nil
@@ -830,6 +1026,13 @@ func (m dashModel) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case modeChat:
 		m.chatCompose, cmd = m.chatCompose.Update(msg)
+	case modeSettings:
+		switch m.settings.edit {
+		case editText:
+			m.settings.input, cmd = m.settings.input.Update(msg)
+		case editLines:
+			m.settings.area, cmd = m.settings.area.Update(msg)
+		}
 	}
 	return m, cmd
 }
@@ -844,6 +1047,8 @@ func (m *dashModel) layoutInputs() {
 	m.newChatAgent.SetWidth(w)
 	m.newChatMessage.SetWidth(w)
 	m.chatCompose.SetWidth(w)
+	m.settings.input.SetWidth(w)
+	m.settings.area.SetWidth(w)
 	m.filter.SetWidth(max(m.width-4, 10))
 }
 
