@@ -159,6 +159,8 @@ type dashModel struct {
 	chatPending   string
 	// chatScroll is how many lines the transcript is scrolled up from its end.
 	chatScroll int
+	// chatSendErr is why the last message was not sent.
+	chatSendErr error
 
 	// chatFromSidebar returns to the sidebar when the chat closes.
 	chatFromSidebar bool

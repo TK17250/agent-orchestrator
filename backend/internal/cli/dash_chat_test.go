@@ -293,3 +293,45 @@ func TestDashChatCloseShowsASessionOutsideTheSidebarProject(t *testing.T) {
 		t.Fatalf("closing a standalone chat should show all projects on that session, cursor %d selected %q", m.projectCursor, m.selectedID)
 	}
 }
+
+func TestDashChatWakesAnExitedAgentAndShowsFailures(t *testing.T) {
+	resumed, sent := false, 0
+	_, backend := newDashAPI(t, map[string]func(http.ResponseWriter, *http.Request){
+		"POST /api/v1/sessions/web-2/conversation/messages": func(w http.ResponseWriter, r *http.Request) {
+			if !resumed {
+				dashReply(http.StatusConflict, `{"error":"conflict","code":"CHAT_CONTROLLER_NOT_READY","message":"not running"}`)(w, r)
+				return
+			}
+			sent++
+			dashReply(http.StatusAccepted, `{}`)(w, r)
+		},
+		"POST /api/v1/sessions/web-2/resume-agent": func(w http.ResponseWriter, r *http.Request) {
+			resumed = true
+			dashReply(http.StatusOK, `{}`)(w, r)
+		},
+		"GET /api/v1/sessions/web-2/conversation": dashReply(http.StatusOK, `{"mode":"chat","turns":[{"id":"t1","state":"failed","errorMessage":"Not logged in"},{"id":"t2","state":"completed"}],`+
+			`"messages":[{"kind":"message","turnId":"t1","sequence":1,"role":"user","text":"Go"},{"kind":"message","turnId":"t2","sequence":2,"role":"user","text":"Again"}]}`),
+	})
+	if err := backend.SendChat(context.Background(), "web-2", "Hi"); err != nil || sent != 1 {
+		t.Fatalf("a message to an exited agent should start it and arrive once: %v, sent %d", err, sent)
+	}
+	conv, err := backend.Conversation(context.Background(), "web-2")
+	if err != nil || len(conv.Entries) != 3 || conv.Entries[1].Kind != dashEntryError {
+		t.Fatalf("a failed turn's error should follow its message: %+v, %v", conv.Entries, err)
+	}
+	m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture(), conv: conv}, 120, 30)
+	m, cmd := m.openChat("web-2")
+	m = dashDrain(t, m, cmd)
+	for i := range m.snap.Sessions {
+		if m.snap.Sessions[i].ID == "web-2" {
+			m.snap.Sessions[i].ProvisionState, m.snap.Sessions[i].ProvisionError = "failed", "no default branch"
+		}
+	}
+	m.frame.valid = false
+	screen := plainScreen(m)
+	for _, want := range []string{"The agent stopped: Not logged in", "The agent could not start: no default branch"} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("%q is not on screen:\n%s", want, screen)
+		}
+	}
+}

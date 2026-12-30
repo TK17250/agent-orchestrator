@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -38,10 +39,15 @@ const (
 	dashChatComposeHeight  = 3
 )
 
-// dashChatEntry is one transcript row: a message or an agent activity.
+// dashEntryError is the row dash adds after a turn that failed.
+const dashEntryError = "error"
+
+// dashChatEntry is one transcript row: a message, an agent activity, or a
+// turn's error.
 type dashChatEntry struct {
 	Kind              string `json:"kind"`
 	ID                string `json:"id"`
+	TurnID            string `json:"turnId,omitempty"`
 	Sequence          int64  `json:"sequence"`
 	Role              string `json:"role,omitempty"`
 	Origin            string `json:"origin,omitempty"`
@@ -89,6 +95,10 @@ func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (da
 		HasMoreBefore bool              `json:"hasMoreBefore"`
 		Messages      []json.RawMessage `json:"messages"`
 		Activities    []json.RawMessage `json:"activities"`
+		Turns         []struct {
+			ID           string `json:"id"`
+			ErrorMessage string `json:"errorMessage"`
+		} `json:"turns"`
 	}
 	params := url.Values{"limit": {strconv.Itoa(dashChatLimit)}}
 	err := b.c.getJSON(ctx, apiPath("sessions/"+url.PathEscape(sessionID)+"/conversation", params), &snap)
@@ -107,6 +117,17 @@ func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (da
 		var e dashChatEntry
 		if json.Unmarshal(raw, &e) == nil && e.Kind != "" {
 			conv.Entries = append(conv.Entries, e)
+		}
+	}
+	for _, turn := range snap.Turns {
+		last := int64(-1)
+		for _, e := range conv.Entries {
+			if e.TurnID == turn.ID {
+				last = max(last, e.Sequence)
+			}
+		}
+		if turn.ErrorMessage != "" && last >= 0 {
+			conv.Entries = append(conv.Entries, dashChatEntry{Kind: dashEntryError, Sequence: last, Text: turn.ErrorMessage})
 		}
 	}
 	sort.SliceStable(conv.Entries, func(i, j int) bool { return conv.Entries[i].Sequence < conv.Entries[j].Sequence })
@@ -146,9 +167,34 @@ func (b httpDashBackend) SendChat(ctx context.Context, sessionID, text string) e
 		ClientMessageID string `json:"clientMessageId"`
 	}{Text: text, ClientMessageID: "ao-dash-" + uuid.NewString()}
 	path := "sessions/" + url.PathEscape(sessionID) + "/conversation/messages"
-	return b.c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
-		return b.c.postJSON(ctx, path, body, nil)
+	return b.sendWaking(ctx, sessionID, func() error {
+		return b.c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
+			return b.c.postJSON(ctx, path, body, nil)
+		})
 	})
+}
+
+// sendWaking sends, first starting the session's agent again if it had exited,
+// which the desktop app does when it opens the session.
+func (b httpDashBackend) sendWaking(ctx context.Context, sessionID string, send func() error) error {
+	stopped := []string{"CHAT_CONTROLLER_NOT_READY", "AGENT_EXITED"}
+	err := send()
+	if !slices.Contains(stopped, dashErrorCode(err)) {
+		return err
+	}
+	err = b.c.postSetupJSON(ctx, "sessions/"+url.PathEscape(sessionID)+"/resume-agent", struct{}{}, nil)
+	if err != nil && !slices.Contains([]string{"AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"}, dashErrorCode(err)) {
+		return fmt.Errorf("could not start the agent again: %w", err)
+	}
+	return b.c.retryWhileCode(ctx, stopped, send)
+}
+
+func dashErrorCode(err error) string {
+	var apiErr apiResponseError
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorBody.Code
+	}
+	return ""
 }
 
 type (
@@ -180,6 +226,7 @@ func (m dashModel) openChat(sessionID string) (dashModel, tea.Cmd) {
 		m.chat = dashConversation{SessionID: sessionID}
 		m.chatLoaded = false
 		m.chatErr = nil
+		m.chatSendErr = nil
 		m.chatPending = ""
 		m.chatSending = false
 		m.chatCompose.Reset()
@@ -331,6 +378,7 @@ func (m dashModel) sendChat() (tea.Model, tea.Cmd) {
 	}
 	m.chatSending = true
 	m.chatPending = text
+	m.chatSendErr = nil
 	m.chatScroll = 0
 	m.chatCompose.Reset()
 	m.flash = ""
@@ -364,7 +412,8 @@ func (m dashModel) applyChatSent(msg dashChatSentMsg) (tea.Model, tea.Cmd) {
 	m.chatSending = false
 	if msg.err != nil {
 		m.chatPending = ""
-		m.setFlash(msg.err.Error(), true)
+		m.chatSendErr = msg.err
+		m.setFlash("Message not sent. Your text is back in the box", true)
 		// Give the text back so nothing typed is lost.
 		if strings.TrimSpace(m.chatCompose.Value()) == "" {
 			m.chatCompose.SetValue(msg.text)
@@ -540,9 +589,20 @@ func (m dashModel) wrappedTranscript(w int) []string {
 		case "activity":
 			text, style := dashActivityLine(e)
 			lines = append(lines, style.Render(fitText("  · "+text, w)))
+		case dashEntryError:
+			lines = append(lines, dashErrorBlock("The agent stopped: "+e.Text, w)...)
+			lines = append(lines, "")
 		}
 	}
 	*m.transcript = dashTranscript{key: key, lines: lines}
+	return lines
+}
+
+func dashErrorBlock(text string, w int) []string {
+	lines := dashWrapBlock(text, w, "  ")
+	for i, line := range lines {
+		lines[i] = lipgloss.NewStyle().Foreground(dashColorFailure).Render(line)
+	}
 	return lines
 }
 
@@ -565,6 +625,15 @@ func (m dashModel) renderChatBody(w int) []string {
 		if len(body) == 0 {
 			body = append(body, dashMuted.Render("No messages yet. Write the first one below."))
 		}
+	}
+	if s, ok := m.chatSession(); ok && s.ProvisionState == "failed" {
+		body = append(slices.Clip(body), "")
+		body = append(body, dashErrorBlock("The agent could not start: "+s.ProvisionError, w)...)
+		body = append(body, dashErrorBlock("Fix the cause, then run: ao session resume-agent "+s.ID, w)...)
+	}
+	if m.chatSendErr != nil {
+		body = append(slices.Clip(body), "")
+		body = append(body, dashErrorBlock("Not sent: "+m.chatSendErr.Error(), w)...)
 	}
 	return body
 }

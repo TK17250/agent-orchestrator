@@ -204,6 +204,11 @@ A session that runs in a terminal (TUI mode) has no live transcript. Its chat
 view says so and shows its 10 most recent turns, and what you send is typed into
 its terminal the way `ao send` does.
 
+Sending to a session whose agent has exited starts the agent again first, then
+delivers the message. A message that could not be sent stays in the box with the
+reason above it. The chat also shows why a turn failed (a usage limit, a signed
+out agent) and why an agent could not start.
+
 ## Settings
 
 `s` opens settings. The list on the left has the desktop app's pages and then
@@ -302,6 +307,11 @@ start. It prints `Starting the Orchestrator daemon…`, waits up to 90 seconds f
 the daemon to report ready, then opens the dashboard. `AO_DATA_DIR`,
 `AO_RUN_FILE` and `AO_PORT` are honored like everywhere else.
 
+Claude Code chats need a runtime that ships in the desktop app. When there is
+none beside the `ao` binary and `AO_ACP_RUNTIME_DIR` is unset, dash points the
+daemon at the installed app's copy. Without the app it says so, and new Claude
+Code sessions open in a terminal instead.
+
 The daemon is started without the desktop app's supervision variables
 (`AO_OWNER`, `AO_APP_RUN_ID`, the browser runtime handshake) and without
 session-scoped ones (`AO_SESSION_ID`, `AO_PROJECT_ID` and similar), which are
@@ -392,6 +402,7 @@ sessions without a persistent host, as any daemon restart does.
 | PR CI, review and thread counts | `GET /api/v1/sessions/{id}/pr` |
 | Worker reports (details) | `GET /api/v1/reports?projectId=<id>` |
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
+| Starting an exited agent before sending | `POST /api/v1/sessions/{id}/resume-agent` |
 | Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120` |
 | Finding a project already registered for a folder | `GET /api/v1/projects`, `GET /api/v1/projects/{id}` |
 | Change stream | `GET /api/v1/events?after=latest` |

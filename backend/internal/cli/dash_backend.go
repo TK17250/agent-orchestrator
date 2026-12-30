@@ -292,7 +292,9 @@ func latestSessionReports(all []dashReport, sessionID string, limit int) []dashR
 
 // Send uses the same daemon route and sender attribution as `ao send`.
 func (b httpDashBackend) Send(ctx context.Context, sessionID, message string) error {
-	return b.c.sendMessage(ctx, sendOptions{session: sessionID, message: message})
+	return b.sendWaking(ctx, sessionID, func() error {
+		return b.c.sendMessage(ctx, sendOptions{session: sessionID, message: message})
+	})
 }
 
 // Kill uses the same daemon route as `ao session kill`.
