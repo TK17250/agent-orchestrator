@@ -49,6 +49,9 @@ type fakeDashBackend struct {
 	orchestrated []string
 	pages        []string
 	settings     []dashSetting
+	git          dashGitState
+	gitAsked     []string
+	prActions    []string
 	sleeps       []bool
 }
 
@@ -926,4 +929,20 @@ func TestDashTableColumnsShareSpareWidth(t *testing.T) {
 	if got := widths(60); got["Branch"] != 0 || got["Agent"] != 0 || got["Session"] < 18 {
 		t.Fatalf("60 cells should drop branch and agent and keep the name: %v", got)
 	}
+}
+
+func (f *fakeDashBackend) GitState(context.Context, string) (dashGitState, error) { return f.git, nil }
+
+func (f *fakeDashBackend) WatchWorkspace(context.Context, string) {}
+
+func (f *fakeDashBackend) GitMessage(_ context.Context, _, message string) error {
+	f.gitAsked = append(f.gitAsked, message)
+	return nil
+}
+
+func (f *fakeDashBackend) LoadPRDetails(context.Context, dashPullRequest) error { return nil }
+
+func (f *fakeDashBackend) PRAction(_ context.Context, _ dashPullRequest, action, method string) (string, error) {
+	f.prActions = append(f.prActions, strings.TrimSpace(action+" "+method))
+	return "Merged", nil
 }

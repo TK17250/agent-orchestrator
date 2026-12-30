@@ -41,6 +41,15 @@ type dashBackend interface {
 	// StartOrchestrator starts a project's orchestrator, or returns the running
 	// one, and returns its session id.
 	StartOrchestrator(ctx context.Context, projectID string) (string, error)
+	// GitState reads a session's branch, changed files and pull requests.
+	GitState(ctx context.Context, sessionID string) (dashGitState, error)
+	// WatchWorkspace has the daemon follow a session's worktree until ctx ends.
+	WatchWorkspace(ctx context.Context, sessionID string)
+	// GitMessage asks the session's agent to do a git step.
+	GitMessage(ctx context.Context, sessionID, message string) error
+	LoadPRDetails(ctx context.Context, pr dashPullRequest) error
+	// PRAction changes a pull request on the provider.
+	PRAction(ctx context.Context, pr dashPullRequest, action, method string) (string, error)
 	// Settings reads one page of the settings view.
 	Settings(ctx context.Context, page string) ([]dashSetting, error)
 	// SleepIdleChats sets whether idle chat agents are stopped to free memory.
@@ -348,6 +357,25 @@ func (b httpDashBackend) Watch(ctx context.Context, project string, out chan<- d
 	}
 }
 
+func (b httpDashBackend) openStream(ctx context.Context, target string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody) // #nosec G704 -- fixed loopback daemon URL.
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	client := *b.c.deps.HTTPClient
+	client.Timeout = 0          // a stream stays open; ctx ends it.
+	resp, err := client.Do(req) // #nosec G704 -- fixed loopback daemon URL.
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("event stream: HTTP %d", resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
 func (b httpDashBackend) streamOnce(ctx context.Context, project string, out chan<- dashStreamEvent) error {
 	base, err := b.c.daemonBaseURL(ctx)
 	if err != nil {
@@ -355,26 +383,16 @@ func (b httpDashBackend) streamOnce(ctx context.Context, project string, out cha
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, base+"/api/v1/events?after=latest", http.NoBody) // #nosec G704 -- fixed loopback daemon URL.
+	body, err := b.openStream(streamCtx, base+"/api/v1/events?after=latest")
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", "text/event-stream")
-	client := *b.c.deps.HTTPClient
-	client.Timeout = 0          // a stream stays open; ctx ends it.
-	resp, err := client.Do(req) // #nosec G704 -- fixed loopback daemon URL.
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("event stream: HTTP %d", resp.StatusCode)
-	}
+	defer func() { _ = body.Close() }()
 	if !dashEmit(ctx, out, dashStreamEvent{Connected: true}) {
 		return ctx.Err()
 	}
 	go dashWatchListener(streamCtx, cancel, base)
-	return readDashEvents(resp.Body, project, func(sessionID string) {
+	return readDashEvents(body, project, func(sessionID string) {
 		// A full buffer already holds a pending change; dropping is coalescing.
 		select {
 		case out <- dashStreamEvent{Connected: true, Changed: true, SessionID: sessionID}:

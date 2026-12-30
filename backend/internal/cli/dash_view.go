@@ -483,6 +483,8 @@ func (m dashModel) renderMain(w, h int) []string {
 	switch {
 	case m.mode == modeSettings:
 		return m.renderSettings(w, h)
+	case m.mode == modeGit:
+		return append(lines, m.renderGit(w, h-len(lines))...)
 	case m.mode == modeHelp:
 		return append(lines, m.renderHelp(w)...)
 	case m.mode == modeQuit:
@@ -914,6 +916,7 @@ func (m dashModel) renderHelp(w int) []string {
 		{"O", "Chat with the project's orchestrator, starting it if needed"},
 		{"esc", "Close details or clear the filter"},
 		{"/", "Filter sessions by name, id, branch, agent, status or PR"},
+		{"p", "Commit, push and pull requests (ctrl+g in a chat)"},
 		{"m", "Send a message to the selected session"},
 		{"x", "Kill the selected session (asks first)"},
 		{"n", "Start a new worker in the selected project"},
@@ -978,7 +981,12 @@ func (m dashModel) renderFooter(width int) string {
 			hints = "tab switch field · enter start chat · ctrl+j newline · esc cancel"
 		}
 	case modeChat:
-		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · pgup/pgdn scroll · esc back"
+		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn scroll · esc back"
+	case modeGit:
+		hints = "j/k move · enter do it · o chat · r refresh · esc back"
+		if m.git.confirm != nil {
+			hints = "y go ahead · any other key cancels"
+		}
 	case modeSettings:
 		switch {
 		case m.settings.saving:
@@ -1007,9 +1015,9 @@ func (m dashModel) renderFooter(width int) string {
 			}
 			hints = "j/k move · enter " + enter + " · space workers · tab sessions · s settings · a add project · n new worker · ? help · q quit"
 		case m.detailOpen:
-			hints = "j/k next session · esc back · enter chat · m message · x kill · ? help · q quit"
+			hints = "j/k next session · esc back · enter chat · p git & PR · m message · x kill · ? help · q quit"
 		default:
-			hints = "j/k move · enter details · o chat · O orchestrator · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
+			hints = "j/k move · enter details · o chat · O orchestrator · p git & PR · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
 		}
 	}
 	return dashMuted.Render(fitText(hints, width))

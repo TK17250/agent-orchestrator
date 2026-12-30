@@ -353,6 +353,8 @@ func (m dashModel) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		return m.sendChat()
+	case "ctrl+g":
+		return m.beginGit(m.chat.SessionID)
 	case "ctrl+o":
 		id, ok := m.nextOrchestrator()
 		if !ok {

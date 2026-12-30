@@ -100,6 +100,7 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `O` | Chat with the project's orchestrator |
 | `esc` | Close details, or clear the filter |
 | `/` | Filter sessions by name, id, branch, agent, status, or PR number (`#42`) |
+| `p` | Commit, push and pull requests for the selected session (see [Git and pull requests](#git-and-pull-requests)); `ctrl+g` in a chat |
 | `m` | Send a message to the selected session |
 | `x` | Kill the selected session (asks first) |
 | `n` | Start a new worker |
@@ -130,6 +131,10 @@ Actions call the same daemon routes and shared CLI code as their commands:
 | `c` new chat in a project | `ao task start --worker <message>` | `POST /api/v1/orchestrators/delegate` |
 | `c` new standalone chat | `ao spawn --standalone --agent <agent> --prompt <message>` | `POST /api/v1/sessions` (no project) |
 | `O` start a missing orchestrator | `ao orchestrator` | `POST /api/v1/orchestrators` |
+| `p` git steps (commit, push, create PR, sync, resolve conflicts) | none | `POST /api/v1/sessions/{id}/send` |
+| `p` merge, or add to the merge queue, after a `y` confirmation | `ao pr merge` | `GET /api/v1/prs/{n}/stack`, `POST /api/v1/prs/{n}/merge` |
+| `p` remove from the merge queue | none | `POST /api/v1/prs/{n}/dequeue` |
+| `p` ready, draft, close (after a `y` confirmation), reopen | none | `POST /api/v1/prs/{n}/state` |
 | chat: send a message | none | `POST /api/v1/sessions/{id}/conversation/messages` |
 | chat: send to a terminal session | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 
@@ -208,6 +213,27 @@ Sending to a session whose agent has exited starts the agent again first, then
 delivers the message. A message that could not be sent stays in the box with the
 reason above it. The chat also shows why a turn failed (a usage limit, a signed
 out agent) and why an agent could not start.
+
+### Git and pull requests
+
+`p` opens the selected session's branch: uncommitted files, commits, whether
+they are pushed, and each pull request. The actions offered, and when, are the
+desktop app's:
+
+- **Git steps** ask the session's agent, with the same instructions the desktop
+  app sends: Commit & push, Commit, Push, Create PR, Create draft PR, Sync with
+  remote, and Resolve conflicts. Only the steps that fit the branch are listed.
+  The agent runs git, so an exited agent is started first and its chat (`o`)
+  shows the work. Further git steps wait until the requested one shows on the
+  branch, or the agent stops without finishing it.
+- **Pull request actions** go through the daemon to the provider: merge
+  (squash, merge commit or rebase), add to or remove from the merge queue,
+  convert to draft, ready for review, close and reopen. Merging and closing
+  ask first. A pull request that cannot merge yet says why.
+
+The view reads the branch when it opens, when the daemon sees the worktree
+change, every 15 seconds, and every 3 seconds while a git step runs. Nothing is
+read while it is closed. Orchestrators have no git steps.
 
 ## Settings
 
@@ -400,6 +426,7 @@ sessions without a persistent host, as any daemon restart does.
 | Projects | `GET /api/v1/projects` |
 | Sessions | `GET /api/v1/sessions?active=true[&project=<id>]` |
 | PR CI, review and thread counts | `GET /api/v1/sessions/{id}/pr` |
+| Git view | `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/pr`, `GET /api/v1/sessions/{id}/workspace/manifest`, `GET /api/v1/sessions/{id}/workspace/events` (held while open), `POST /api/v1/prs/{n}/details` |
 | Worker reports (details) | `GET /api/v1/reports?projectId=<id>` |
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
 | Starting an exited agent before sending | `POST /api/v1/sessions/{id}/resume-agent` |
@@ -427,5 +454,6 @@ indentation.
   `ao session ls --include-terminated`, `ao session restore`, and
   `ao session delete`.
 - Choosing the agent, model, branch or issue for a new worker. Use `ao spawn`.
-- PR actions (merge, resolve comments) and AO reviews. Use `ao pr` and
-  `ao review`.
+- Merging a pull request that is part of a stack, and merging past branch
+  protection as an administrator. Use the desktop app.
+- Resolving review comments and AO reviews. Use `ao pr` and `ao review`.

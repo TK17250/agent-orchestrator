@@ -41,6 +41,7 @@ const (
 	modeNewChat
 	modeChat
 	modeSettings
+	modeGit
 )
 
 const (
@@ -170,6 +171,7 @@ type dashModel struct {
 	chatDrafts map[string]string
 
 	settings  dashSettingsState
+	git       dashGitView
 	prefs     dashPrefs
 	prefsPath string
 
@@ -421,7 +423,16 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshForeign = foreign
 			cmd = tea.Tick(m.refreshDelay(), func(time.Time) tea.Msg { return dashRefreshMsg{} })
 		}
-		return m, tea.Batch(cmd, m.waitStream())
+		var gitCmd tea.Cmd
+		if msg.Changed && m.mode == modeGit && !m.git.scheduled && (msg.SessionID == "" || msg.SessionID == m.git.state.SessionID) {
+			m.git.scheduled = true
+			gitCmd = tea.Tick(dashGitCoalesce, func(time.Time) tea.Msg { return dashGitRefreshMsg{} })
+		}
+		return m, tea.Batch(cmd, gitCmd, m.waitStream())
+	case dashGitRefreshMsg:
+		m.git.scheduled = false
+		cmd := m.fetchGit()
+		return m, cmd
 	case dashRefreshMsg:
 		m.refreshScheduled = false
 		cmd := m.startRefresh()
@@ -444,7 +455,14 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.chatPollDue() {
 			chatCmd = m.startChatFetch()
 		}
-		return m, tea.Batch(cmd, chatCmd, m.tick())
+		if m.mode != modeGit {
+			m.stopGitWatch()
+		}
+		var gitCmd tea.Cmd
+		if m.gitPollDue() {
+			gitCmd = m.fetchGit()
+		}
+		return m, tea.Batch(cmd, chatCmd, gitCmd, m.tick())
 	case dashActionMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -480,6 +498,15 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyChat(msg)
 	case dashChatSentMsg:
 		return m.applyChatSent(msg)
+	case dashGitMsg:
+		return m.applyGit(msg)
+	case dashGitWatchEndedMsg:
+		if msg.sessionID == m.git.state.SessionID {
+			m.git.stopWatch = nil
+		}
+		return m, nil
+	case dashGitDoneMsg:
+		return m.applyGitDone(msg)
 	case dashSettingsMsg:
 		return m.applySettings(msg)
 	case dashSettingSavedMsg:
@@ -596,6 +623,8 @@ func (m dashModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleChatKey(msg)
 	case modeSettings:
 		return m.handleSettingsKey(msg)
+	case modeGit:
+		return m.handleGitKey(msg)
 	}
 	return m.handleBrowseKey(keyName)
 }
@@ -670,6 +699,9 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 		return m.beginChat()
 	case "O":
 		return m.beginOrchestratorChat()
+	case "p":
+		sess, _ := m.selected()
+		return m.beginGit(sess.ID)
 	case "space":
 		if m.focus == paneProjects {
 			return m.toggleProject(), nil

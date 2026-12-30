@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestDashChatShowsTranscript(t *testing.T) {
 		"  Status?",
 		"  · Ran: go test ./... …",
 		"  · Edited: queue.go (failed)",
-		"enter send · ctrl+j newline · ctrl+o orchestrator · pgup/pgdn scroll · esc back",
+		"enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn scroll · esc back",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -333,5 +334,73 @@ func TestDashChatWakesAnExitedAgentAndShowsFailures(t *testing.T) {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("%q is not on screen:\n%s", want, screen)
 		}
+	}
+}
+
+func TestDashGitMergesOnlyAfterConfirmingAndNeverWhenBlocked(t *testing.T) {
+	pr := dashPullRequest{URL: "https://github.com/o/r/pull/7", Number: 7, State: "open", HeadSHA: "abc", SourceBranch: "feat/x", TargetBranch: "main"}
+	pr.CI.State, pr.Mergeability.State, pr.Review.Decision = "passing", "mergeable", "approved"
+	fake := &fakeDashBackend{snap: dashFixture(), git: dashGitState{Loaded: true, PRs: []dashPullRequest{pr}}}
+	open := func() dashModel {
+		m := newTestDashModel(t, fake, 120, 30)
+		m = dashUpdate(t, m, dashSnapshotMsg{snap: fake.snap})
+		next, _ := m.beginGit(m.selectedID)
+		m = next.(dashModel)
+		state := fake.git
+		state.SessionID = m.selectedID
+		return dashUpdate(t, m, dashGitMsg{state: state})
+	}
+
+	m := dashUpdate(t, open(), dashKey("enter"))
+	if m.git.confirm == nil || len(fake.prActions) != 0 {
+		t.Fatalf("merge did not ask first: %v", fake.prActions)
+	}
+	if cancelled := dashUpdate(t, m, dashKey("n")); cancelled.busy != "" {
+		t.Fatal("any key but y must cancel the merge")
+	}
+	_, cmd := dashUpdateCmd(t, m, dashKey("y"))
+	cmd()
+	if !slices.Equal(fake.prActions, []string{"merge squash"}) {
+		t.Fatalf("actions = %v", fake.prActions)
+	}
+
+	newer := pr
+	newer.URL, newer.Number, newer.SourceBranch = "https://github.com/o/r/pull/3", 3, "other"
+	moved := dashUpdate(t, open(), dashKey("j"))
+	state := dashGitState{SessionID: moved.selectedID, Loaded: true, PRs: []dashPullRequest{newer, pr}}
+	moved = dashUpdate(t, moved, dashGitMsg{state: state})
+	if on := moved.gitActions()[moved.git.cursor]; on.pr.Number != 7 || on.method != "merge" {
+		t.Fatalf("a refresh moved the cursor to %q on PR #%d", on.label, on.pr.Number)
+	}
+
+	fake.git.PRs[0].CI.State = "failing"
+	m = dashUpdate(t, open(), dashKey("enter"))
+	if m.git.confirm != nil || m.busy != "" || !strings.Contains(m.flash, "failing checks") {
+		t.Fatalf("a blocked merge went ahead: flash %q", m.flash)
+	}
+}
+
+func TestDashMergeSendsTheSeenHeadAndRefusesAStack(t *testing.T) {
+	pr := dashPullRequest{URL: "https://github.com/o/r/pull/7", Number: 7, HeadSHA: "abc"}
+	stack := `{"stack":null}`
+	rec, b := newDashAPI(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api/v1/prs/7/stack":  func(w http.ResponseWriter, r *http.Request) { dashReply(200, stack)(w, r) },
+		"POST /api/v1/prs/7/merge": dashReply(200, `{"ok":true}`),
+	})
+	if _, err := b.PRAction(context.Background(), pr, prMerge, "rebase"); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.bodies["POST /api/v1/prs/7/merge"]
+	if body["expectedHeadSha"] != "abc" || body["method"] != "rebase" || body["prUrl"] != pr.URL {
+		t.Fatalf("merge body = %v", body)
+	}
+
+	stack = `{"stack":{"open":true,"layers":[{"number":6},{"number":7}]}}`
+	sent := len(rec.requests)
+	if _, err := b.PRAction(context.Background(), pr, prMerge, "squash"); err == nil {
+		t.Fatal("merging a stacked PR would land the layers below it too")
+	}
+	if len(rec.requests) != sent+1 {
+		t.Fatalf("requests = %v", rec.requests[sent:])
 	}
 }
