@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -98,6 +99,35 @@ func dashDaemonEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+// acpRuntimeEnv tells the daemon where the runtime behind Claude Code chats is.
+// It ships in the desktop app, not in a standalone ao binary.
+const acpRuntimeEnv = "AO_ACP_RUNTIME_DIR"
+
+func appACPRuntimeDir(app string) string {
+	if app == "" {
+		return ""
+	}
+	dir := filepath.Join(filepath.Dir(app), "resources", "acp-runtime")
+	if runtime.GOOS == "darwin" {
+		dir = filepath.Join(app, "Contents", "Resources", "acp-runtime")
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
+// hasACPRuntimeBeside mirrors where the daemon looks on its own.
+func hasACPRuntimeBeside(exe string) bool {
+	root := filepath.Dir(filepath.Dir(exe))
+	for _, dir := range []string{filepath.Join(root, "acp-runtime"), filepath.Join(root, "resources", "acp-runtime")} {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // dashDaemonRecord identifies the daemon an `ao dash` started.
@@ -307,10 +337,18 @@ func (d *dashDaemon) spawn(ctx context.Context, status io.Writer) error {
 	}
 	defer func() { _ = logFile.Close() }()
 	_, _ = fmt.Fprintf(status, "Starting the Orchestrator daemon… (log: %s)\n", d.logPath())
+	env := dashDaemonEnv(os.Environ())
+	if os.Getenv(acpRuntimeEnv) == "" && !hasACPRuntimeBeside(exe) {
+		if dir := appACPRuntimeDir(d.c.resolveApp()); dir != "" {
+			env = append(env, acpRuntimeEnv+"="+dir)
+		} else {
+			_, _ = fmt.Fprintln(status, "Claude Code chats need the Orchestrator desktop app installed; without it they open in a terminal.")
+		}
+	}
 	if err := d.c.deps.StartProcess(processStartConfig{
 		Path:   exe,
 		Args:   []string{"daemon"},
-		Env:    dashDaemonEnv(os.Environ()),
+		Env:    env,
 		Stdout: logFile,
 		Stderr: logFile,
 	}); err != nil {

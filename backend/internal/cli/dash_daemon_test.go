@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,6 +245,23 @@ func TestDashDaemonStartsWhenNoneRunsAndStopsOnQuit(t *testing.T) {
 	f := newFakeDashDaemon(t)
 	t.Setenv("AO_APP_RUN_ID", "apprun-gui-inherited")
 	t.Setenv("AO_SESSION_ID", "web-3")
+	t.Setenv("AO_ACP_RUNTIME_DIR", "")
+	app := filepath.Join(t.TempDir(), "ao-app")
+	acpRuntime := filepath.Join(filepath.Dir(app), "resources", "acp-runtime")
+	if runtime.GOOS == "darwin" {
+		acpRuntime = filepath.Join(app, "Contents", "Resources", "acp-runtime")
+	}
+	if err := os.MkdirAll(acpRuntime, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "darwin" {
+		if err := os.WriteFile(app, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := preferredAppPath
+	preferredAppPath = func() string { return app }
+	t.Cleanup(func() { preferredAppPath = saved })
 	d := f.newDash(t, false)
 	var out bytes.Buffer
 	if err := d.Start(context.Background(), &out); err != nil {
@@ -258,6 +277,9 @@ func TestDashDaemonStartsWhenNoneRunsAndStopsOnQuit(t *testing.T) {
 	wantLog := filepath.Join(f.cfg.dataDir, "dash", "daemon.log")
 	if cfg.Stdout == nil || cfg.Stdout.Name() != wantLog || cfg.Stderr.Name() != wantLog {
 		t.Fatalf("daemon output should go to %s", wantLog)
+	}
+	if !slices.Contains(cfg.Env, "AO_ACP_RUNTIME_DIR="+acpRuntime) {
+		t.Fatalf("the daemon needs the desktop app's chat runtime, env %v", cfg.Env)
 	}
 	for _, kv := range cfg.Env {
 		if strings.HasPrefix(kv, "AO_APP_RUN_ID=") || strings.HasPrefix(kv, "AO_SESSION_ID=") {
@@ -470,12 +492,12 @@ func TestDashQuitConfirmationFlow(t *testing.T) {
 	screen := plainScreen(m)
 	for _, w := range []string{
 		"Stop the Orchestrator daemon?",
-		"ao dash started this daemon, and 3 sessions are mid-turn:",
+		"This dashboard started it, and 3 sessions are mid-turn.",
 		"1 Chat session would be interrupted: the agent stops with the daemon.",
 		"2 keep running, but AO stops tracking them until the daemon starts again.",
 		"enter  Stop the daemon",
-		"k      Keep it running in the background",
-		"enter stop daemon · k keep it running · esc cancel",
+		"k      Keep it running",
+		"esc    Stay in the dashboard",
 	} {
 		if !strings.Contains(screen, w) {
 			t.Fatalf("confirmation missing %q:\n%s", w, screen)
@@ -528,12 +550,12 @@ func TestDashSignalQuitsWithoutAsking(t *testing.T) {
 	}
 }
 
-func TestDashHeaderShowsDaemonRole(t *testing.T) {
+func TestDashHelpShowsDaemonRole(t *testing.T) {
 	snap := dashFixture()
 	snap.DaemonRole = "Daemon: started by dash"
-	m := newTestDashModel(t, &fakeDashBackend{snap: snap}, 150, 20)
-	if header := strings.Split(plainScreen(m), "\n")[0]; !strings.Contains(header, "Daemon: started by dash · ○ Polling") {
-		t.Fatalf("header = %q", header)
+	m := newTestDashModel(t, &fakeDashBackend{snap: snap}, 150, 30)
+	if screen := plainScreen(dashUpdate(t, m, dashKey("?"))); !strings.Contains(screen, "Daemon: started by dash") {
+		t.Fatalf("help does not say who runs the daemon:\n%s", screen)
 	}
 }
 

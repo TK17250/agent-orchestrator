@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,18 +25,32 @@ import (
 const (
 	// dashChatLimit is how many transcript rows the chat view reads.
 	dashChatLimit = 120
+	// dashChatTurns is how many turns a terminal session's chat view reads.
+	dashChatTurns = 10
 	// dashChatPollBusy refreshes a chat while the agent is answering, so
 	// streamed text shows up without waiting for a change event.
 	dashChatPollBusy = time.Second
 	// dashChatPollIdle is the chat's safety-net refresh.
-	dashChatPollIdle      = 5 * time.Second
-	dashChatComposeHeight = 3
+	dashChatPollIdle = 5 * time.Second
+	// The same while saving resources, and in a background terminal.
+	dashChatPollBusySaving = 2 * time.Second
+	dashChatPollIdleSaving = 10 * time.Second
+	dashChatPollBackground = 15 * time.Second
+	dashChatComposeHeight  = 3
 )
 
-// dashChatEntry is one transcript row: a message or an agent activity.
+// dashTerminalNoteLines is the note above a terminal session's turns.
+const dashTerminalNoteLines = 3
+
+// dashEntryError is the row dash adds after a turn that failed.
+const dashEntryError = "error"
+
+// dashChatEntry is one transcript row: a message, an agent activity, or a
+// turn's error.
 type dashChatEntry struct {
 	Kind              string `json:"kind"`
 	ID                string `json:"id"`
+	TurnID            string `json:"turnId,omitempty"`
 	Sequence          int64  `json:"sequence"`
 	Role              string `json:"role,omitempty"`
 	Origin            string `json:"origin,omitempty"`
@@ -44,6 +61,9 @@ type dashChatEntry struct {
 	ActivityKind      string `json:"activityKind,omitempty"`
 	Status            string `json:"status,omitempty"`
 	Summary           string `json:"summary,omitempty"`
+	Detail            struct {
+		Message string `json:"message,omitempty"`
+	} `json:"detail,omitzero"`
 }
 
 // dashConversation is the chat view's read of GET /sessions/{id}/conversation.
@@ -73,6 +93,10 @@ func (c dashConversation) busy() bool {
 
 // Conversation reads a session's chat the way the desktop chat pane does.
 func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (dashConversation, error) {
+	return b.conversation(ctx, sessionID, dashChatLimit)
+}
+
+func (b httpDashBackend) conversation(ctx context.Context, sessionID string, limit int) (dashConversation, error) {
 	conv := dashConversation{SessionID: sessionID}
 	var snap struct {
 		Mode          string            `json:"mode"`
@@ -81,13 +105,16 @@ func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (da
 		HasMoreBefore bool              `json:"hasMoreBefore"`
 		Messages      []json.RawMessage `json:"messages"`
 		Activities    []json.RawMessage `json:"activities"`
+		Turns         []struct {
+			ID           string `json:"id"`
+			ErrorMessage string `json:"errorMessage"`
+		} `json:"turns"`
 	}
-	params := url.Values{"limit": {strconv.Itoa(dashChatLimit)}}
+	params := url.Values{"limit": {strconv.Itoa(limit)}}
 	err := b.c.getJSON(ctx, apiPath("sessions/"+url.PathEscape(sessionID)+"/conversation", params), &snap)
 	var apiErr apiResponseError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH" {
-		conv.Mode = sessionModeTUI
-		return conv, nil
+		return b.terminalConversation(ctx, conv)
 	}
 	if err != nil {
 		return conv, err
@@ -102,7 +129,43 @@ func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (da
 			conv.Entries = append(conv.Entries, e)
 		}
 	}
+	for _, turn := range snap.Turns {
+		last := int64(-1)
+		for _, e := range conv.Entries {
+			if e.TurnID == turn.ID {
+				last = max(last, e.Sequence)
+			}
+		}
+		if turn.ErrorMessage != "" && last >= 0 {
+			conv.Entries = append(conv.Entries, dashChatEntry{Kind: dashEntryError, Sequence: last, Text: turn.ErrorMessage})
+		}
+	}
 	sort.SliceStable(conv.Entries, func(i, j int) bool { return conv.Entries[i].Sequence < conv.Entries[j].Sequence })
+	return conv, nil
+}
+
+// terminalConversation shows a terminal session's recent turns, the only
+// durable record of what was said in it.
+func (b httpDashBackend) terminalConversation(ctx context.Context, conv dashConversation) (dashConversation, error) {
+	conv.Mode = sessionModeTUI
+	var history sessionHistoryResponse
+	query := url.Values{"offset": {"0"}, "limit": {strconv.Itoa(dashChatTurns)}}
+	if err := b.c.getJSON(ctx, "sessions/"+url.PathEscape(conv.SessionID)+"/history?"+query.Encode(), &history); err != nil {
+		if errors.Is(err, errDaemonUnavailable) {
+			return conv, err
+		}
+		// The session still takes messages without its history.
+		return conv, nil
+	}
+	conv.HasMoreBefore = history.Total > len(history.Turns)
+	for _, turn := range slices.Backward(history.Turns) {
+		if turn.UserRequest != "" {
+			conv.Entries = append(conv.Entries, dashChatEntry{Kind: "message", Role: "user", SenderDisplayName: "Prompt", Text: turn.UserRequest})
+		}
+		if turn.AgentResponse != "" {
+			conv.Entries = append(conv.Entries, dashChatEntry{Kind: "message", Role: "assistant", Text: turn.AgentResponse})
+		}
+	}
 	return conv, nil
 }
 
@@ -114,9 +177,34 @@ func (b httpDashBackend) SendChat(ctx context.Context, sessionID, text string) e
 		ClientMessageID string `json:"clientMessageId"`
 	}{Text: text, ClientMessageID: "ao-dash-" + uuid.NewString()}
 	path := "sessions/" + url.PathEscape(sessionID) + "/conversation/messages"
-	return b.c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
-		return b.c.postJSON(ctx, path, body, nil)
+	return b.sendWaking(ctx, sessionID, func() error {
+		return b.c.retryWhileCode(ctx, []string{"CHAT_INTERFACE_TRANSITION"}, func() error {
+			return b.c.postJSON(ctx, path, body, nil)
+		})
 	})
+}
+
+// sendWaking sends, first starting the session's agent again if it had exited,
+// which the desktop app does when it opens the session.
+func (b httpDashBackend) sendWaking(ctx context.Context, sessionID string, send func() error) error {
+	stopped := []string{"CHAT_CONTROLLER_NOT_READY", "AGENT_EXITED"}
+	err := send()
+	if !slices.Contains(stopped, dashErrorCode(err)) {
+		return err
+	}
+	err = b.c.postSetupJSON(ctx, "sessions/"+url.PathEscape(sessionID)+"/resume-agent", struct{}{}, nil)
+	if err != nil && !slices.Contains([]string{"AGENT_NOT_EXITED", "AGENT_RESUME_IN_PROGRESS"}, dashErrorCode(err)) {
+		return fmt.Errorf("could not start the agent again: %w", err)
+	}
+	return b.c.retryWhileCode(ctx, stopped, send)
+}
+
+func dashErrorCode(err error) string {
+	var apiErr apiResponseError
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorBody.Code
+	}
+	return ""
 }
 
 type (
@@ -136,15 +224,28 @@ func (m dashModel) openChat(sessionID string) (dashModel, tea.Cmd) {
 	if sessionID == "" {
 		return m, nil
 	}
+	if m.mode != modeChat {
+		m.chatFromSidebar = m.mode == modeBrowse && m.focus == paneProjects
+	}
+	if m.mode != modeChat && m.mode != modeGit {
+		m.chatFromOverview = m.mode == modeOrchestrator
+	}
 	m.mode = modeChat
 	if m.chat.SessionID != sessionID {
+		if m.chatDrafts == nil {
+			m.chatDrafts = map[string]string{}
+		}
+		m.chatDrafts[m.chat.SessionID] = m.chatCompose.Value()
 		m.chat = dashConversation{SessionID: sessionID}
 		m.chatLoaded = false
 		m.chatErr = nil
+		m.chatSendErr = nil
 		m.chatPending = ""
+		m.chatSending = false
 		m.chatCompose.Reset()
+		m.chatCompose.SetValue(m.chatDrafts[sessionID])
 	}
-	m.chatScroll = 0
+	m.chatTop = nil
 	m.detailOpen = false
 	// The chat belongs to a session: the board comes back on the sessions pane.
 	m.focus = paneSessions
@@ -168,12 +269,18 @@ func (m dashModel) closeChat() dashModel {
 		m.selectedID = id
 		// A chat in another project (or none) widens the sidebar to all
 		// projects so the board comes back on that session.
-		if _, onBoard := m.chatSession(); onBoard {
+		if s, listed := m.chatSession(); listed && (!m.boardOn() || dashOnBoard(s)) {
 			if _, visible := m.selected(); !visible && m.filter.Value() == "" {
 				m.projectCursor = 0
 			}
 		}
 		m.ensureSelection()
+		if m.sidebarSession != m.selectedID {
+			m.sidebarSession = ""
+		}
+	}
+	if m.chatFromSidebar {
+		m.focus = paneProjects
 	}
 	return m
 }
@@ -188,6 +295,7 @@ func (m *dashModel) startChatFetch() tea.Cmd {
 		return nil
 	}
 	m.chatFetching = true
+	m.chatStale = false
 	m.chatLastFetch = m.now()
 	backend, ctx, id := m.backend, m.ctx, m.chat.SessionID
 	return func() tea.Msg {
@@ -217,7 +325,9 @@ func (m dashModel) applyChat(msg dashChatMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	m.chatErr = nil
-	m.chat = msg.conv
+	if conv := m.keepRead(msg.conv); !reflect.DeepEqual(conv, m.chat) {
+		m.chat = conv
+	}
 	m.chatLoaded = true
 	if m.chatPending != "" && !m.chatSending {
 		m.chatPending = ""
@@ -230,25 +340,43 @@ func (m dashModel) chatPollDue() bool {
 	if m.mode != modeChat || m.chatFetching {
 		return false
 	}
-	interval := dashChatPollIdle
-	if m.chat.busy() || m.chatSending || m.chatPending != "" {
-		interval = dashChatPollBusy
+	busy, idle := dashChatPollBusy, dashChatPollIdle
+	if m.saving() {
+		busy, idle = dashChatPollBusySaving, dashChatPollIdleSaving
+		if m.blurred {
+			busy, idle = dashChatPollBackground, dashChatPollBackground
+		}
+	}
+	interval := idle
+	if m.chat.busy() || m.chatSending || m.chatPending != "" || m.chatStale {
+		interval = busy
 	}
 	return m.now().Sub(m.chatLastFetch) >= interval
 }
 
 func (m dashModel) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if next, scrolled := m.scrollChatKey(msg.String()); scrolled {
+		return next, nil
+	}
 	switch msg.String() {
 	case "esc":
+		if m.chatFromOverview && m.chat.SessionID == m.orch.id {
+			m.chatCompose.Blur()
+			return m.openOverview(m.orch.id)
+		}
 		return m.closeChat(), nil
-	case "pgup", "ctrl+b":
-		m.chatScroll = min(m.chatScroll+max(m.chatViewHeight()/2, 1), m.chatMaxScroll())
-		return m, nil
-	case "pgdown", "ctrl+f":
-		m.chatScroll = max(m.chatScroll-max(m.chatViewHeight()/2, 1), 0)
-		return m, nil
 	case "enter":
 		return m.sendChat()
+	case "ctrl+g":
+		return m.beginGit(m.chat.SessionID)
+	case "ctrl+o":
+		id, ok := m.nextOrchestrator()
+		if !ok {
+			m.setFlash("No other orchestrator is running", false)
+			return m, nil
+		}
+		m.flash = ""
+		return m.openChat(id)
 	}
 	var cmd tea.Cmd
 	m.chatCompose, cmd = m.chatCompose.Update(msg)
@@ -266,7 +394,8 @@ func (m dashModel) sendChat() (tea.Model, tea.Cmd) {
 	}
 	m.chatSending = true
 	m.chatPending = text
-	m.chatScroll = 0
+	m.chatSendErr = nil
+	m.chatTop = nil
 	m.chatCompose.Reset()
 	m.flash = ""
 	backend, ctx, id := m.backend, m.ctx, m.chat.SessionID
@@ -287,12 +416,22 @@ func (m dashModel) sendChat() (tea.Model, tea.Cmd) {
 }
 
 func (m dashModel) applyChatSent(msg dashChatSentMsg) (tea.Model, tea.Cmd) {
+	if msg.sessionID != m.chat.SessionID {
+		if msg.err != nil {
+			m.setFlash("Message to "+msg.sessionID+" was not sent: "+msg.err.Error(), true)
+			if strings.TrimSpace(m.chatDrafts[msg.sessionID]) == "" {
+				m.chatDrafts[msg.sessionID] = msg.text
+			}
+		}
+		return m, nil
+	}
 	m.chatSending = false
 	if msg.err != nil {
 		m.chatPending = ""
-		m.setFlash(msg.err.Error(), true)
+		m.chatSendErr = msg.err
+		m.setFlash("Message not sent. Your text is back in the box", true)
 		// Give the text back so nothing typed is lost.
-		if msg.sessionID == m.chat.SessionID && strings.TrimSpace(m.chatCompose.Value()) == "" {
+		if strings.TrimSpace(m.chatCompose.Value()) == "" {
 			m.chatCompose.SetValue(msg.text)
 		}
 		return m, nil
@@ -313,20 +452,6 @@ func (m dashModel) chatSession() (dashSession, bool) {
 		}
 	}
 	return dashSession{}, false
-}
-
-// chatViewHeight is the number of transcript lines the chat view shows.
-func (m dashModel) chatViewHeight() int {
-	return max(m.bodyHeight()-dashChatComposeHeight-4, 1)
-}
-
-// chatMaxScroll is how far the transcript can scroll up before its start
-// reaches the top of the view.
-func (m dashModel) chatMaxScroll() int {
-	if m.chat.Mode == sessionModeTUI {
-		return 0
-	}
-	return max(len(m.renderChatTranscript(m.mainWidth()))-m.chatViewHeight(), 0)
 }
 
 // dashCleanBlock makes untrusted multi-line text safe for the terminal while
@@ -385,7 +510,11 @@ func dashActivityLine(e dashChatEntry) (string, lipgloss.Style) {
 		label = "Question"
 	}
 	text := label
-	if summary := dashClean(e.Summary); summary != "" {
+	summary := dashClean(e.Summary)
+	if e.ActivityKind == "user_input" {
+		summary = cmp.Or(dashClean(e.Detail.Message), summary)
+	}
+	if summary != "" {
 		text += ": " + summary
 	}
 	style := dashMuted
@@ -404,21 +533,64 @@ func dashActivityLine(e dashChatEntry) (string, lipgloss.Style) {
 	return text, style
 }
 
+// dashTranscript is the last wrapped transcript. Wrapping is most of the work
+// of drawing a chat, and typing does not change it.
+type dashTranscript struct {
+	key   dashTranscriptKey
+	lines []string
+	// starts is the first line of each entry.
+	starts []int
+}
+
+type dashTranscriptKey struct {
+	first      *dashChatEntry
+	live       *string
+	count, w   int
+	more, dark bool
+	agent      string
+	theme      string
+}
+
 // renderChatTranscript renders the whole transcript as lines of width w.
 func (m dashModel) renderChatTranscript(w int) []string {
+	lines := m.wrappedTranscript(w)
+	if m.chatPending == "" {
+		return lines
+	}
+	lines = append(slices.Clip(lines), lipgloss.NewStyle().Bold(true).Foreground(dashColorWorking).Render("You")+dashMuted.Render(" (sending…)"))
+	return append(lines, dashWrapBlock(m.chatPending, w, "  ")...)
+}
+
+func (m dashModel) wrappedTranscript(w int) []string {
 	agent := cmp.Or(m.chat.Harness, "Agent")
 	if s, ok := m.chatSession(); ok && s.Harness != "" {
 		agent = s.Harness
+	}
+	entries := m.chatEntries()
+	key := dashTranscriptKey{count: len(entries), w: w, more: m.chat.HasMoreBefore, dark: m.dark(), agent: agent, theme: m.prefs.Theme}
+	if len(m.term.lines) > 0 {
+		key.live = &m.term.lines[0]
+	}
+	if key.count > 0 && len(m.chat.Entries) > 0 {
+		key.first = &m.chat.Entries[0]
+	}
+	if m.transcript.key == key && key.count > 0 {
+		return m.transcript.lines
 	}
 	var lines []string
 	if m.chat.HasMoreBefore {
 		lines = append(lines, dashMuted.Render("Earlier messages are not shown."), "")
 	}
-	for _, e := range m.chat.Entries {
+	starts := make([]int, 0, len(entries))
+	for i, e := range entries {
+		if i > 0 && e.Kind != "activity" && entries[i-1].Kind == "activity" {
+			lines = append(lines, "")
+		}
+		starts = append(starts, len(lines))
 		switch e.Kind {
 		case "message":
 			if e.Continuation {
-				lines = append(lines, dashMuted.Render("· Continue"), "")
+				lines = append(lines, dashMuted.Render("Continue"), "")
 				continue
 			}
 			label := dashBold.Render(dashClean(agent))
@@ -437,34 +609,32 @@ func (m dashModel) renderChatTranscript(w int) []string {
 			lines = append(lines, "")
 		case "activity":
 			text, style := dashActivityLine(e)
-			lines = append(lines, style.Render(fitText("  · "+text, w)))
+			lines = append(lines, style.Render(fitText("  "+text, w)))
+		case dashEntryLive:
+			lines = append(lines, dashBold.Render(dashClean(agent))+dashMuted.Render(" …"))
+			for _, line := range m.term.lines {
+				lines = append(lines, strings.TrimRight("  "+ansi.Truncate(line, max(w-2, 1), "…"), " "))
+			}
+			lines = append(lines, "")
+		case dashEntryError:
+			lines = append(lines, dashErrorBlock("The agent stopped: "+e.Text, w)...)
+			lines = append(lines, "")
 		}
 	}
-	if m.chatPending != "" {
-		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(dashColorWorking).Render("You")+dashMuted.Render(" (sending…)"))
-		lines = append(lines, dashWrapBlock(m.chatPending, w, "  ")...)
+	*m.transcript = dashTranscript{key: key, lines: lines, starts: starts}
+	return lines
+}
+
+func dashErrorBlock(text string, w int) []string {
+	lines := dashWrapBlock(text, w, "  ")
+	for i, line := range lines {
+		lines[i] = lipgloss.NewStyle().Foreground(dashColorFailure).Render(line)
 	}
 	return lines
 }
 
-func (m dashModel) renderChat(w, h int) []string {
-	title := m.chat.SessionID
-	if s, ok := m.chatSession(); ok {
-		title = dashSessionTitle(s)
-	}
-	state := ""
-	switch {
-	case m.chat.Mode == sessionModeTUI:
-		state = "Terminal session"
-	case m.chat.Controller != "":
-		state = dashSentence(m.chat.Controller)
-	}
-	head := dashBold.Render("Chat · ") + dashBold.Render(dashClean(title))
-	if state != "" {
-		head += dashMuted.Render(" · " + state)
-	}
-	lines := []string{fitLine(head, w), ""}
-
+// renderChatBody renders everything above the composer as lines of width w.
+func (m dashModel) renderChatBody(w int) []string {
 	var body []string
 	switch {
 	case m.chatErr != nil:
@@ -473,36 +643,67 @@ func (m dashModel) renderChat(w, h int) []string {
 		body = append(body, dashMuted.Render("Loading chat…"))
 	case m.chat.Mode == sessionModeTUI:
 		body = append(body,
-			dashMuted.Render(fitText("This session runs in a terminal, so Orchestrator keeps no chat transcript for it.", w)),
-			dashMuted.Render(fitText("Messages you send here are typed into its terminal, like `ao send`.", w)))
-		if m.chatPending != "" {
-			body = append(body, "", dashMuted.Render("Sending…"))
-		}
+			dashMuted.Render(fitText("This session runs in a terminal. These are its recent turns.", w)),
+			dashMuted.Render(fitText("Messages you send are typed into it.", w)),
+			"")
+		body = append(body, m.renderChatTranscript(w)...)
 	default:
 		body = m.renderChatTranscript(w)
 		if len(body) == 0 {
 			body = append(body, dashMuted.Render("No messages yet. Write the first one below."))
 		}
 	}
-
-	viewH := max(h-len(lines)-dashChatComposeHeight-2, 1)
-	scroll := clampInt(m.chatScroll, 0, max(len(body)-viewH, 0))
-	end := len(body) - scroll
-	start := max(end-viewH, 0)
-	visible := body[start:end]
-	if start > 0 {
-		visible = append([]string{dashMuted.Render(fitText("↑ more (pgup)", w))}, visible[min(1, len(visible)):]...)
+	if s, ok := m.chatSession(); ok && s.ProvisionState == "failed" {
+		body = append(slices.Clip(body), "")
+		body = append(body, dashErrorBlock("The agent could not start: "+s.ProvisionError, w)...)
+		body = append(body, dashErrorBlock("Fix the cause, then run: ao session resume-agent "+s.ID, w)...)
 	}
+	if m.chatSendErr != nil {
+		body = append(slices.Clip(body), "")
+		body = append(body, dashErrorBlock("Not sent: "+m.chatSendErr.Error(), w)...)
+	}
+	return body
+}
+
+func (m dashModel) renderChat(w int) []string {
+	title := m.chat.SessionID
+	if s, ok := m.chatSession(); ok {
+		title = dashSessionTitle(s)
+		if s.Kind == "orchestrator" {
+			title = m.chatTargetLabel(s.ProjectID) + " orchestrator"
+		}
+	}
+	state := ""
+	switch {
+	case m.chat.Mode == sessionModeTUI:
+		state = "Terminal"
+		if s, ok := m.chatSession(); ok && m.liveHandle() != "" {
+			state = dashActivityLabel(s.Activity.State)
+		}
+	case m.chat.Controller != "":
+		state = dashSentence(m.chat.Controller)
+	}
+	head := dashBold.Render(dashClean(title))
+	if state != "" {
+		head += dashMuted.Render("   " + state)
+	}
+	lines := make([]string, 0, m.mainHeight())
+	lines = append(lines, fitLine(head, w), "")
+	body := m.renderChatBody(w)
+
+	viewH := m.chatViewHeight()
+	start := m.chatStart(body)
+	visible := slices.Clone(body[start:min(start+viewH, len(body))])
 	for len(visible) < viewH {
 		visible = append(visible, "")
 	}
 	lines = append(lines, visible...)
-	rule := "─"
-	if scroll > 0 {
-		lines = append(lines, dashMuted.Render(fitText(strings.Repeat(rule, 2)+" ↓ newer messages (pgdn) ", w)))
-	} else {
-		lines = append(lines, dashMuted.Render(strings.Repeat(rule, max(w, 1))))
+	lines = append(lines, dashRule.Render(strings.Repeat("─", max(w, 1))))
+	bar := ""
+	for _, part := range m.chatBar(body, w) {
+		bar += part.style.Render(part.text)
 	}
+	lines = append(lines, fitLine(bar, w))
 	lines = append(lines, strings.Split(m.chatCompose.View(), "\n")...)
 	return lines
 }

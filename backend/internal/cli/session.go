@@ -241,6 +241,7 @@ type sessionPRDTO struct {
 	Mergeability   string    `json:"mergeability"`
 	ReviewComments bool      `json:"reviewComments"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	StackParent    int       `json:"stackParent,omitempty"`
 }
 
 type claimPRResponse struct {

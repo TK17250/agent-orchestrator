@@ -180,16 +180,7 @@ func (b httpDashBackend) AddProject(ctx context.Context, req dashAddProjectReque
 		return dashAddProjectResult{}, errors.New("daemon returned no project")
 	}
 	res := dashAddProjectResult{ProjectID: project.ID, Path: project.Path, Reused: reused}
-	var ensured struct {
-		Orchestrator struct {
-			ID string `json:"id"`
-		} `json:"orchestrator"`
-	}
-	if err := b.c.postSetupJSON(ctx, "orchestrators", spawnOrchestratorAPIRequest{ProjectID: project.ID}, &ensured); err != nil {
-		res.OrchestratorErr = err
-	} else {
-		res.OrchestratorID = ensured.Orchestrator.ID
-	}
+	res.OrchestratorID, res.OrchestratorErr = b.StartOrchestrator(ctx, project.ID)
 	return res, nil
 }
 
