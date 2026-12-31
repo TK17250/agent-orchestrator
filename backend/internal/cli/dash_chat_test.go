@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func dashChatFixture() dashConversation {
@@ -48,18 +50,18 @@ func TestDashChatShowsTranscript(t *testing.T) {
 	}
 	screen := plainScreen(m)
 	for _, want := range []string{
-		"Chat · Pick a queue · Busy",
+		"Pick a queue   Busy",
 		"You",
 		"  Which queue should we use?",
-		"  · Ran: rg queue",
+		"  Ran: rg queue",
 		"claude-code",
 		"  Use SQS.",
 		"      func main() {}",
 		"web-orch",
 		"  Status?",
-		"  · Ran: go test ./... …",
-		"  · Edited: queue.go (failed)",
-		"enter send · ctrl+j newline · pgup/pgdn scroll · esc back to board",
+		"  Ran: go test ./... …",
+		"  Edited: queue.go (failed)",
+		"enter send   esc back   ctrl+j newline   pgup/pgdn scroll   ctrl+g git   ctrl+o orchestrator",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -141,7 +143,7 @@ func TestDashChatTerminalSessionTypesIntoItsTerminal(t *testing.T) {
 	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: sessionModeTUI}}
 	m := openTestChat(t, backend, "o")
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "Terminal session") || !strings.Contains(screen, "runs in a terminal") {
+	if !strings.Contains(screen, "Terminal") || !strings.Contains(screen, "runs in a terminal") {
 		t.Fatalf("a terminal session should say it has no transcript:\n%s", screen)
 	}
 	m = dashType(t, m, "ls")
@@ -169,6 +171,10 @@ func TestDashChatPollsFasterWhileTheAgentWorks(t *testing.T) {
 	m := openTestChat(t, backend, "o")
 	m.now = func() time.Time { return now }
 	m.chatLastFetch = now.Add(-dashChatPollBusy)
+	if m.chatPollDue() {
+		t.Fatalf("a chat should be read less often while agents work")
+	}
+	m.prefs.SaveResources = dashSaveNever
 	if !m.chatPollDue() {
 		t.Fatalf("a busy chat should be read every %s", dashChatPollBusy)
 	}
@@ -202,24 +208,65 @@ func TestDashChatScrollsBack(t *testing.T) {
 	backend := &fakeDashBackend{snap: dashFixture(), conv: conv}
 	m := openTestChat(t, backend, "o")
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "↑ more (pgup)") {
+	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "Top   Up   Down   Bottom") {
 		t.Fatalf("the chat should start at its newest message:\n%s", screen)
 	}
 	for range 20 {
 		m = dashUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	}
-	if m.chatScroll != m.chatMaxScroll() {
-		t.Fatalf("pgup should stop at the start, scroll %d of %d", m.chatScroll, m.chatMaxScroll())
-	}
 	screen = plainScreen(m)
-	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "newer messages (pgdn)") {
+	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "Top   Up   Down   Bottom") {
 		t.Fatalf("pgup should scroll back to the start:\n%s", screen)
 	}
 	for range 20 {
 		m = dashUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	}
-	if m.chatScroll != 0 || !strings.Contains(plainScreen(m), "line 40") {
-		t.Fatalf("pgdn should return to the newest message, scroll %d", m.chatScroll)
+	if m.chatTop != nil || !strings.Contains(plainScreen(m), "line 40") {
+		t.Fatal("pgdn should return to the newest message")
+	}
+}
+
+func TestDashChatRepliesNeverMoveAScrolledTranscript(t *testing.T) {
+	entries := func(from, to int) []dashChatEntry {
+		var out []dashChatEntry
+		for i := from; i <= to; i++ {
+			out = append(out, dashChatEntry{Kind: "message", ID: fmt.Sprint(i), Sequence: int64(i), Role: "assistant", Text: fmt.Sprintf("line %03d", i)})
+		}
+		return out
+	}
+	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: "chat", Entries: entries(1, 60)}}
+	m := openTestChat(t, backend, "o")
+	reading := func(m dashModel) string {
+		body := m.renderChatBody(m.mainWidth())
+		start := m.chatStart(body)
+		return strings.Join(body[start:start+m.chatViewHeight()], "\n")
+	}
+	m = dashUpdate(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = dashUpdate(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	before := reading(m)
+
+	// The read slides: new replies arrive and the oldest rows, some of them on
+	// screen, drop out of it.
+	conv := dashConversation{SessionID: m.chat.SessionID, Mode: "chat", Entries: entries(59, 90)}
+	conv.Entries[len(conv.Entries)-1].Streaming = true
+	m = dashUpdate(t, m, dashChatMsg{conv: conv})
+	if got := reading(m); got != before {
+		t.Fatalf("new replies moved the transcript from:\n%s\nto:\n%s", before, got)
+	}
+	screen := plainScreen(m)
+	if !strings.Contains(screen, "30 new messages") {
+		t.Fatalf("the new messages are not announced:\n%s", screen)
+	}
+
+	var x, y int
+	for row, line := range strings.Split(screen, "\n") {
+		if at := strings.Index(line, "Bottom"); at >= 0 {
+			x, y = ansi.StringWidth(line[:at])+2, row
+		}
+	}
+	m = dashUpdate(t, m, tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	if m.chatTop != nil || !strings.Contains(plainScreen(m), "line 090") {
+		t.Fatalf("the bottom button at %d,%d did not follow the chat again", x, y)
 	}
 }
 
@@ -287,5 +334,115 @@ func TestDashChatCloseShowsASessionOutsideTheSidebarProject(t *testing.T) {
 	m = dashUpdate(t, m, dashKey("esc"))
 	if m.projectCursor != 0 || m.selectedID != "ao-1" {
 		t.Fatalf("closing a standalone chat should show all projects on that session, cursor %d selected %q", m.projectCursor, m.selectedID)
+	}
+}
+
+func TestDashChatWakesAnExitedAgentAndShowsFailures(t *testing.T) {
+	resumed, sent := false, 0
+	_, backend := newDashAPI(t, map[string]func(http.ResponseWriter, *http.Request){
+		"POST /api/v1/sessions/web-2/conversation/messages": func(w http.ResponseWriter, r *http.Request) {
+			if !resumed {
+				dashReply(http.StatusConflict, `{"error":"conflict","code":"CHAT_CONTROLLER_NOT_READY","message":"not running"}`)(w, r)
+				return
+			}
+			sent++
+			dashReply(http.StatusAccepted, `{}`)(w, r)
+		},
+		"POST /api/v1/sessions/web-2/resume-agent": func(w http.ResponseWriter, r *http.Request) {
+			resumed = true
+			dashReply(http.StatusOK, `{}`)(w, r)
+		},
+		"GET /api/v1/sessions/web-2/conversation": dashReply(http.StatusOK, `{"mode":"chat","turns":[{"id":"t1","state":"failed","errorMessage":"Not logged in"},{"id":"t2","state":"completed"}],`+
+			`"messages":[{"kind":"message","turnId":"t1","sequence":1,"role":"user","text":"Go"},{"kind":"message","turnId":"t2","sequence":2,"role":"user","text":"Again"}]}`),
+	})
+	if err := backend.SendChat(context.Background(), "web-2", "Hi"); err != nil || sent != 1 {
+		t.Fatalf("a message to an exited agent should start it and arrive once: %v, sent %d", err, sent)
+	}
+	conv, err := backend.Conversation(context.Background(), "web-2")
+	if err != nil || len(conv.Entries) != 3 || conv.Entries[1].Kind != dashEntryError {
+		t.Fatalf("a failed turn's error should follow its message: %+v, %v", conv.Entries, err)
+	}
+	m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture(), conv: conv}, 120, 30)
+	m, cmd := m.openChat("web-2")
+	m = dashDrain(t, m, cmd)
+	for i := range m.snap.Sessions {
+		if m.snap.Sessions[i].ID == "web-2" {
+			m.snap.Sessions[i].ProvisionState, m.snap.Sessions[i].ProvisionError = "failed", "no default branch"
+		}
+	}
+	m.frame.valid = false
+	screen := plainScreen(m)
+	for _, want := range []string{"The agent stopped: Not logged in", "The agent could not start: no default branch"} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("%q is not on screen:\n%s", want, screen)
+		}
+	}
+}
+
+func TestDashGitMergesOnlyAfterConfirmingAndNeverWhenBlocked(t *testing.T) {
+	pr := dashPullRequest{URL: "https://github.com/o/r/pull/7", Number: 7, State: "open", HeadSHA: "abc", SourceBranch: "feat/x", TargetBranch: "main"}
+	pr.CI.State, pr.Mergeability.State, pr.Review.Decision = "passing", "mergeable", "approved"
+	fake := &fakeDashBackend{snap: dashFixture(), git: dashGitState{Loaded: true, PRs: []dashPullRequest{pr}}}
+	open := func() dashModel {
+		m := newTestDashModel(t, fake, 120, 30)
+		m = dashUpdate(t, m, dashSnapshotMsg{snap: fake.snap})
+		next, _ := m.beginGit(m.selectedID)
+		m = next.(dashModel)
+		state := fake.git
+		state.SessionID = m.selectedID
+		return dashUpdate(t, m, dashGitMsg{state: state})
+	}
+
+	m := dashUpdate(t, open(), dashKey("enter"))
+	if m.git.confirm == nil || len(fake.prActions) != 0 {
+		t.Fatalf("merge did not ask first: %v", fake.prActions)
+	}
+	if cancelled := dashUpdate(t, m, dashKey("n")); cancelled.busy != "" {
+		t.Fatal("any key but y must cancel the merge")
+	}
+	_, cmd := dashUpdateCmd(t, m, dashKey("y"))
+	cmd()
+	if !slices.Equal(fake.prActions, []string{"merge squash"}) {
+		t.Fatalf("actions = %v", fake.prActions)
+	}
+
+	newer := pr
+	newer.URL, newer.Number, newer.SourceBranch = "https://github.com/o/r/pull/3", 3, "other"
+	moved := dashUpdate(t, open(), dashKey("j"))
+	state := dashGitState{SessionID: moved.selectedID, Loaded: true, PRs: []dashPullRequest{newer, pr}}
+	moved = dashUpdate(t, moved, dashGitMsg{state: state})
+	if on := moved.gitActions()[moved.git.cursor]; on.pr.Number != 7 || on.method != "merge" {
+		t.Fatalf("a refresh moved the cursor to %q on PR #%d", on.label, on.pr.Number)
+	}
+
+	fake.git.PRs[0].CI.State = "failing"
+	m = dashUpdate(t, open(), dashKey("enter"))
+	if m.git.confirm != nil || m.busy != "" || !strings.Contains(m.flash, "failing checks") {
+		t.Fatalf("a blocked merge went ahead: flash %q", m.flash)
+	}
+}
+
+func TestDashMergeSendsTheSeenHeadAndRefusesAStack(t *testing.T) {
+	pr := dashPullRequest{URL: "https://github.com/o/r/pull/7", Number: 7, HeadSHA: "abc"}
+	stack := `{"stack":null}`
+	rec, b := newDashAPI(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api/v1/prs/7/stack":  func(w http.ResponseWriter, r *http.Request) { dashReply(200, stack)(w, r) },
+		"POST /api/v1/prs/7/merge": dashReply(200, `{"ok":true}`),
+	})
+	if _, err := b.PRAction(context.Background(), pr, prMerge, "rebase"); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.bodies["POST /api/v1/prs/7/merge"]
+	if body["expectedHeadSha"] != "abc" || body["method"] != "rebase" || body["prUrl"] != pr.URL {
+		t.Fatalf("merge body = %v", body)
+	}
+
+	stack = `{"stack":{"open":true,"layers":[{"number":6},{"number":7}]}}`
+	sent := len(rec.requests)
+	if _, err := b.PRAction(context.Background(), pr, prMerge, "squash"); err == nil {
+		t.Fatal("merging a stacked PR would land the layers below it too")
+	}
+	if len(rec.requests) != sent+1 {
+		t.Fatalf("requests = %v", rec.requests[sent:])
 	}
 }
