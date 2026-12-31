@@ -129,6 +129,11 @@ func (m dashModel) nextOrchestrator() (string, bool) {
 		orch, ok := m.projectOrchestrator(current.ProjectID)
 		return orch.ID, ok
 	}
+	return m.orchestratorAfter(current)
+}
+
+// orchestratorAfter is the next project's orchestrator.
+func (m dashModel) orchestratorAfter(current dashSession) (string, bool) {
 	projects := m.projects()
 	at := slices.IndexFunc(projects, func(p projectSummary) bool { return p.ID == current.ProjectID })
 	for i := range projects {

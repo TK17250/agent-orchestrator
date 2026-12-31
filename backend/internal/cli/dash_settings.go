@@ -28,6 +28,8 @@ const (
 	dashSettingTheme            = "theme"
 	dashSettingAppearance       = "appearance"
 	dashSettingOpenOrchestrator = "openOrchestrator"
+	dashSettingBoard            = "board"
+	dashSettingChatMouse        = "chatMouse"
 	dashSettingSaveResources    = "saveResources"
 	dashSettingSleepIdleChats   = "sleepIdleChats"
 
@@ -168,6 +170,10 @@ func (m dashModel) localSettings() []dashSetting {
 			hint:    "System follows your terminal's background. The Terminal color theme always does."},
 		{id: dashSettingOpenOrchestrator, section: "Navigation", label: "Open orchestrator with enter", kind: settingToggle, value: dashOnOff(m.prefs.OpenOrchestrator),
 			hint: "Enter on a project opens its orchestrator's chat instead of its sessions."},
+		{id: dashSettingBoard, section: "Navigation", label: "Show sessions as a board", kind: settingToggle, value: dashOnOff(m.prefs.Board),
+			hint: "The desktop app's board instead of the list. b switches too."},
+		{id: dashSettingChatMouse, section: "Navigation", label: "Mouse in chat", kind: settingToggle, value: dashOnOff(m.prefs.ChatMouse),
+			hint: "Scroll with the wheel or trackpad and click the scroll buttons. Off leaves the mouse to your terminal, for selecting text."},
 		{id: dashSettingSaveResources, section: "Resources", label: "Save resources", kind: settingChoice, value: m.prefs.SaveResources,
 			options: []dashOption{{dashSaveWhileWorking, "While agents work"}, {dashSaveAlways, "Always"}, {dashSaveNever, "Never"}},
 			hint:    "Refreshes this dashboard less often, and rarely while its terminal is in the background, so agents get the CPU."},
@@ -433,6 +439,11 @@ func (m dashModel) saveSetting(row dashSetting, value string) (tea.Model, tea.Cm
 		m.prefs.Appearance = value
 	case dashSettingOpenOrchestrator:
 		m.prefs.OpenOrchestrator = value == dashOn
+	case dashSettingBoard:
+		m.prefs.Board = value == dashOn
+		m.ensureSelection()
+	case dashSettingChatMouse:
+		m.prefs.ChatMouse = value == dashOn
 	case dashSettingSaveResources:
 		m.prefs.SaveResources = value
 	case dashSettingSleepIdleChats:

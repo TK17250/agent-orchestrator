@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func dashChatFixture() dashConversation {
@@ -60,7 +61,7 @@ func TestDashChatShowsTranscript(t *testing.T) {
 		"  Status?",
 		"  · Ran: go test ./... …",
 		"  · Edited: queue.go (failed)",
-		"enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn scroll · esc back",
+		"enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn or wheel scroll · esc back",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -207,24 +208,65 @@ func TestDashChatScrollsBack(t *testing.T) {
 	backend := &fakeDashBackend{snap: dashFixture(), conv: conv}
 	m := openTestChat(t, backend, "o")
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "↑ more (pgup)") {
+	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "[⇈ Top]") {
 		t.Fatalf("the chat should start at its newest message:\n%s", screen)
 	}
 	for range 20 {
 		m = dashUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	}
-	if m.chatScroll != m.chatMaxScroll() {
-		t.Fatalf("pgup should stop at the start, scroll %d of %d", m.chatScroll, m.chatMaxScroll())
-	}
 	screen = plainScreen(m)
-	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "newer messages (pgdn)") {
+	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "lines below") {
 		t.Fatalf("pgup should scroll back to the start:\n%s", screen)
 	}
 	for range 20 {
 		m = dashUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	}
-	if m.chatScroll != 0 || !strings.Contains(plainScreen(m), "line 40") {
-		t.Fatalf("pgdn should return to the newest message, scroll %d", m.chatScroll)
+	if m.chatTop != nil || !strings.Contains(plainScreen(m), "line 40") {
+		t.Fatal("pgdn should return to the newest message")
+	}
+}
+
+func TestDashChatRepliesNeverMoveAScrolledTranscript(t *testing.T) {
+	entries := func(from, to int) []dashChatEntry {
+		var out []dashChatEntry
+		for i := from; i <= to; i++ {
+			out = append(out, dashChatEntry{Kind: "message", ID: fmt.Sprint(i), Sequence: int64(i), Role: "assistant", Text: fmt.Sprintf("line %03d", i)})
+		}
+		return out
+	}
+	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: "chat", Entries: entries(1, 60)}}
+	m := openTestChat(t, backend, "o")
+	reading := func(m dashModel) string {
+		body := m.renderChatBody(m.mainWidth())
+		start := m.chatStart(body)
+		return strings.Join(body[start:start+m.chatViewHeight()], "\n")
+	}
+	m = dashUpdate(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = dashUpdate(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	before := reading(m)
+
+	// The read slides: new replies arrive and the oldest rows, some of them on
+	// screen, drop out of it.
+	conv := dashConversation{SessionID: m.chat.SessionID, Mode: "chat", Entries: entries(59, 90)}
+	conv.Entries[len(conv.Entries)-1].Streaming = true
+	m = dashUpdate(t, m, dashChatMsg{conv: conv})
+	if got := reading(m); got != before {
+		t.Fatalf("new replies moved the transcript from:\n%s\nto:\n%s", before, got)
+	}
+	screen := plainScreen(m)
+	if !strings.Contains(screen, "30 new messages") {
+		t.Fatalf("the new messages are not announced:\n%s", screen)
+	}
+
+	var x, y int
+	for row, line := range strings.Split(screen, "\n") {
+		if at := strings.Index(line, "[⇊ Bottom]"); at >= 0 {
+			x, y = ansi.StringWidth(line[:at])+2, row
+		}
+	}
+	m = dashUpdate(t, m, tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	if m.chatTop != nil || !strings.Contains(plainScreen(m), "line 090") {
+		t.Fatalf("the bottom button at %d,%d did not follow the chat again", x, y)
 	}
 }
 

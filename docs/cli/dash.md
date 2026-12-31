@@ -58,7 +58,11 @@ j/k move · enter details · o chat · O orchestrator · c new chat · s setting
   (worker or orchestrator), agent, status, branch, PR, CI, review and last
   update. Narrow terminals drop branch, agent, review, kind, update and CI, in
   that order.
-- **Details** (`enter`): status and board lane, session id, project, kind,
+- **Board** (`b` switches, and the choice is remembered): the desktop app's
+  board in place of the list. See [Board](#board).
+- **Orchestrator overview** (`v`, or `enter` on an orchestrator): what an
+  orchestrator is doing. See [Orchestrator overview](#orchestrator-overview).
+- **Details** (`enter` on a worker): status and board lane, session id, project, kind,
   agent and model, branch with commit and push state, issue, activity, age,
   each pull request with its state, CI, review decision, unresolved threads
   and link, the session's five newest worker reports, and its three most
@@ -69,6 +73,36 @@ j/k move · enter details · o chat · O orchestrator · c new chat · s setting
   sender's name, and one line per agent activity (commands run, files
   edited, tool calls, approvals), with failures in red. A composer sits at the
   bottom. See [Chat](#chat).
+
+### Board
+
+The lanes are the desktop board's: Building, Validating, In review and Ready,
+from the daemon's `kanbanColumn`. Cards that need a person come first in their
+lane, with a heavy red edge, then the most recently updated. A card shows the
+task, agent, branch, issue, pull requests with their open review comments,
+status and last update. When a session's pull requests stand differently, the
+status counts them ("2 awaiting review · 1 merged"). As on the desktop,
+orchestrators, bots' sessions and archived sessions have no card.
+
+The arrow keys (or `h` `j` `k` `l`) move between cards and lanes, and left of
+the first lane is the sidebar. Every action works on the selected card. A lane
+needs 22 columns; a narrower terminal shows the lanes that fit, with a line
+counting all four, and follows the selection.
+
+### Orchestrator overview
+
+Set apart by its own colour, edge and `ORCHESTRATOR` badge:
+
+- what it is doing now, or that it waits for your answer;
+- its pending questions and approvals;
+- its project's workers, grouped as in the desktop app: Needs you (with the
+  reason), Working, In review, Ready to merge, Idle and Done;
+- the project's six newest worker reports, and its last message.
+
+`o` opens its chat, and `esc` there comes back. `j` / `k` and `enter` open a
+worker, `pgup` / `pgdn` or the wheel scroll, and `ctrl+o` goes to the next
+project's orchestrator. Workers another running orchestrator started are left
+out.
 
 ### Status vocabulary
 
@@ -96,6 +130,8 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `g` / `G` | First / last |
 | `tab`, `h` / `l` | Switch between the projects and sessions panes |
 | `enter` | Open session details; on a project, chat with its orchestrator; on a worker in the sidebar, chat with it |
+| `b` | Switch between the list and the [board](#board) |
+| `v` | [Orchestrator overview](#orchestrator-overview) of the project |
 | `space` | Show or hide a project's workers in the sidebar |
 | `O` | Chat with the project's orchestrator |
 | `esc` | Close details, or clear the filter |
@@ -195,9 +231,25 @@ on a project go to its sessions instead.
 #### Reading and sending
 
 The chat view reads the newest 120 rows of the session's conversation. It
-starts at the newest message; `pgup` / `pgdn` (or `ctrl+b` / `ctrl+f`) scroll
-back and forth. `enter` sends, `ctrl+j` adds a newline, and `esc` returns to
+starts at the newest message. `enter` sends, `ctrl+j` adds a newline, and `esc` returns to
 the board on that session.
+
+Scroll with the mouse wheel or trackpad, or:
+
+| Key | Scrolls |
+| --- | --- |
+| `pgup` / `pgdn`, `ctrl+b` / `ctrl+f` | Half a page |
+| `shift+↑` / `shift+↓` | One line; plain `↑` / `↓` too while the message box is empty |
+| `ctrl+home` / `ctrl+end` | To the top or bottom; plain `home` / `end` too while the message box is empty |
+
+The bar under the transcript has the same as buttons to click: Top, Up, Down and
+Bottom. While you are scrolled up, new replies do not move what you are reading;
+the bar counts them instead. Scrolling to the bottom, or sending, follows the
+chat again.
+
+The chat takes the mouse for this, so selecting text needs your terminal's
+bypass key: Option in iTerm2, Fn in Terminal, Shift in most others. Turn off
+**Mouse in chat** in Settings to leave the mouse to the terminal.
 
 Your message shows at once as `You (sending…)` until the transcript has it.
 A message that could not be sent goes back into the composer with the error.
@@ -302,6 +354,7 @@ work, Always, or Never):
 | --- | --- |
 | Board or settings on screen | at most every 3 seconds |
 | A chat on screen | at most every 10 seconds; the chat itself reads on its own schedule |
+| Orchestrator overview on screen | at most every 6 seconds for its chat and reports; nothing while it is closed |
 | Terminal in the background, where the terminal reports focus | at most every 15 seconds; returning refreshes at once |
 
 It also redraws only when something visible changed, and reads a pull request's
@@ -431,6 +484,7 @@ sessions without a persistent host, as any daemon restart does.
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
 | Starting an exited agent before sending | `POST /api/v1/sessions/{id}/resume-agent` |
 | Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120` |
+| Orchestrator overview | `GET /api/v1/sessions/{id}/conversation?limit=40`, `GET /api/v1/reports?projectId=<id>` |
 | Finding a project already registered for a folder | `GET /api/v1/projects`, `GET /api/v1/projects/{id}` |
 | Change stream | `GET /api/v1/events?after=latest` |
 | Daemon identity and health | `running.json`, `GET /healthz`, `GET /readyz` |
@@ -450,6 +504,7 @@ indentation.
   app or `ao session answer`.
 - Workspace projects (several repositories under one folder) and cloud
   projects. Use `ao project add --as-workspace` or the desktop app.
+- On board cards: artifacts, memory and token use, and reviewer avatars.
 - Archived (terminated) sessions, restore and delete. Use
   `ao session ls --include-terminated`, `ao session restore`, and
   `ao session delete`.

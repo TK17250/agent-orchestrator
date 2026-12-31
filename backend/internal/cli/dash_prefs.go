@@ -20,10 +20,14 @@ type dashPrefs struct {
 	Theme      string `json:"theme"`
 	Appearance string `json:"appearance"`
 	// OpenOrchestrator makes enter on a project open its orchestrator's chat.
-	OpenOrchestrator bool     `json:"openOrchestrator"`
-	SaveResources    string   `json:"saveResources"`
-	SleepIdleChats   bool     `json:"sleepIdleChats"`
-	Expanded         []string `json:"expandedProjects,omitempty"`
+	OpenOrchestrator bool `json:"openOrchestrator"`
+	// Board shows sessions as the desktop app's board instead of a list.
+	Board bool `json:"board"`
+	// ChatMouse has the chat take the mouse, for scrolling and its buttons.
+	ChatMouse      bool     `json:"chatMouse"`
+	SaveResources  string   `json:"saveResources"`
+	SleepIdleChats bool     `json:"sleepIdleChats"`
+	Expanded       []string `json:"expandedProjects,omitempty"`
 }
 
 func defaultDashPrefs() dashPrefs {
@@ -31,6 +35,7 @@ func defaultDashPrefs() dashPrefs {
 		Theme:            dashThemeTerminal,
 		Appearance:       dashAppearanceSystem,
 		OpenOrchestrator: true,
+		ChatMouse:        true,
 		SaveResources:    dashSaveWhileWorking,
 	}
 }

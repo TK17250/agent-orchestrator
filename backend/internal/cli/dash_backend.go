@@ -36,6 +36,8 @@ type dashBackend interface {
 	NewChat(ctx context.Context, projectID, agent, message string) (string, error)
 	// Conversation reads a session's chat transcript.
 	Conversation(ctx context.Context, sessionID string) (dashConversation, error)
+	// Overview reads what an orchestrator is doing and its workers' reports.
+	Overview(ctx context.Context, orch dashSession) (dashOverview, error)
 	// SendChat posts a person's message to a chat session.
 	SendChat(ctx context.Context, sessionID, text string) error
 	// StartOrchestrator starts a project's orchestrator, or returns the running
@@ -72,6 +74,9 @@ type dashSessionDTO struct {
 	// ChatProviderPreserved reports a live persistent Chat host that outlives
 	// the daemon; false also covers unknown ownership.
 	ChatProviderPreserved bool `json:"chatProviderPreserved"`
+	NeedsResume           bool `json:"needsResume"`
+	// BotWorker is set when a bot's home session started this one.
+	BotWorker bool `json:"-"`
 }
 
 type dashSessionListResponse struct {
@@ -239,8 +244,13 @@ func (b httpDashBackend) Snapshot(ctx context.Context, project string) (dashSnap
 	if err != nil {
 		return dashSnapshot{}, err
 	}
+	bots := map[string]bool{}
+	for _, s := range list.Sessions {
+		bots[s.ID] = s.Kind == "bot"
+	}
 	snap.Sessions = make([]dashSession, 0, len(list.Sessions))
 	for _, s := range list.Sessions {
+		s.BotWorker = bots[s.ParentSessionID]
 		row := dashSession{dashSessionDTO: s, PRList: listPRsForSession(s.sessionDTO, summaries[s.ID])}
 		if len(s.PRs) > 0 {
 			row.PRURLs = make(map[int]string, len(s.PRs))

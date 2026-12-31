@@ -52,6 +52,8 @@ type fakeDashBackend struct {
 	git          dashGitState
 	gitAsked     []string
 	prActions    []string
+	overview     dashOverview
+	overviews    int
 	sleeps       []bool
 }
 
@@ -945,4 +947,86 @@ func (f *fakeDashBackend) LoadPRDetails(context.Context, dashPullRequest) error 
 func (f *fakeDashBackend) PRAction(_ context.Context, _ dashPullRequest, action, method string) (string, error) {
 	f.prActions = append(f.prActions, strings.TrimSpace(action+" "+method))
 	return "Merged", nil
+}
+
+func (f *fakeDashBackend) Overview(context.Context, dashSession) (dashOverview, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.overviews++
+	return f.overview, nil
+}
+
+func TestDashBoardPlacesCardsAndMovesBetweenLanes(t *testing.T) {
+	snap := dashFixture()
+	older := snap.Sessions[1]
+	older.ID, older.DisplayName, older.UpdatedAt = "web-9", "Older work", dashTestNow.Add(-time.Hour)
+	snap.Sessions[1].UpdatedAt = dashTestNow
+	bot := older
+	bot.ID, bot.DisplayName, bot.BotID = "web-bot", "Bot chore", "b1"
+	snap.Sessions = append(snap.Sessions, older, bot)
+	m := newTestDashModel(t, &fakeDashBackend{snap: snap}, 140, 30)
+	m = dashUpdate(t, m, dashKey("b"))
+
+	var got [][]string
+	for _, lane := range m.boardLanes() {
+		ids := []string{}
+		for _, s := range lane {
+			ids = append(ids, s.ID)
+		}
+		got = append(got, ids)
+	}
+	// What needs a person leads its lane; orchestrators and bots have no card.
+	want := [][]string{{"api-2", "web-3", "web-9"}, {"api-1"}, {"web-2"}, {}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("lanes = %v, want %v", got, want)
+	}
+	for _, step := range []struct{ key, want string }{{"g", "api-2"}, {"j", "web-3"}, {"l", "api-1"}, {"l", "web-2"}, {"l", "web-2"}, {"h", "api-1"}} {
+		m = dashUpdate(t, m, dashKey(step.key))
+		if m.selectedID != step.want {
+			t.Fatalf("%s selected %s, want %s", step.key, m.selectedID, step.want)
+		}
+	}
+	if m = dashUpdate(t, m, dashKey("h")); dashUpdate(t, m, dashKey("h")).focus != paneProjects {
+		t.Fatal("left of the first lane is the sidebar")
+	}
+}
+
+func TestDashOrchestratorOverviewLeadsToItsChatAndWorkers(t *testing.T) {
+	backend := &fakeDashBackend{snap: dashFixture(), overview: dashOverview{
+		Asks:    []string{"Asks: SQS or Redis?"},
+		Reports: []dashReport{{SessionID: "web-3", State: "stuck", Note: "Tests hang", CreatedAt: dashTestNow}},
+	}}
+	m := newTestDashModel(t, backend, 120, 40)
+	m.selectedID = "web-orch"
+	m, cmd := dashUpdateCmd(t, m, dashKey("enter"))
+	m = dashDrain(t, m, cmd)
+	screen := plainScreen(m)
+	for _, want := range []string{"ORCHESTRATOR", "Waiting for your answer", "SQS or Redis?", "Working 1", "Fix login redirect", "Tests hang"} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("overview is missing %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "Pick a queue") {
+		t.Fatalf("another project's worker is listed:\n%s", screen)
+	}
+
+	chat := dashUpdate(t, m, dashKey("o"))
+	if chat.mode != modeChat || chat.chat.SessionID != "web-orch" {
+		t.Fatalf("o opened mode %d, chat %q", chat.mode, chat.chat.SessionID)
+	}
+	if back := dashUpdate(t, chat, dashKey("esc")); back.mode != modeOrchestrator {
+		t.Fatal("esc from its chat should return to the overview")
+	}
+	worker := dashUpdate(t, dashUpdate(t, m, dashKey("g")), dashKey("enter"))
+	if !worker.detailOpen || worker.selectedID == "web-orch" {
+		t.Fatalf("enter should open the worker, selected %q", worker.selectedID)
+	}
+
+	// Events alone must not make a closed overview read anything.
+	reads := backend.overviews
+	closed := dashUpdate(t, m, dashKey("esc"))
+	closed = dashUpdate(t, closed, dashStreamMsg{Connected: true, Changed: true})
+	if closed.overviewDue() || backend.overviews != reads {
+		t.Fatal("a closed overview still reads")
+	}
 }

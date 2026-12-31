@@ -42,6 +42,7 @@ const (
 	modeChat
 	modeSettings
 	modeGit
+	modeOrchestrator
 )
 
 const (
@@ -158,13 +159,18 @@ type dashModel struct {
 	chatCompose   textarea.Model
 	chatSending   bool
 	chatPending   string
-	// chatScroll is how many lines the transcript is scrolled up from its end.
-	chatScroll int
+	// chatTop is the message the transcript is held at while scrolled up, nil
+	// when it follows the newest one.
+	chatTop *dashChatAnchor
+	// chatSeen is the newest message when the transcript was scrolled up.
+	chatSeen int64
 	// chatSendErr is why the last message was not sent.
 	chatSendErr error
 
 	// chatFromSidebar returns to the sidebar when the chat closes.
 	chatFromSidebar bool
+	// chatFromOverview returns to the orchestrator view when the chat closes.
+	chatFromOverview bool
 	// chatStale is set when the open chat changed since it was last read.
 	chatStale bool
 	// chatDrafts keeps unsent text per session while another chat is open.
@@ -172,6 +178,7 @@ type dashModel struct {
 
 	settings  dashSettingsState
 	git       dashGitView
+	orch      dashOrchView
 	prefs     dashPrefs
 	prefsPath string
 
@@ -381,7 +388,11 @@ func (m dashModel) keepsFrame(msg tea.Msg) bool {
 		return msg.err == nil && m.loaded && !m.daemonDown && m.fetchErr == nil && !m.detailOpen &&
 			m.pendingProjectID == "" && reflect.DeepEqual(msg.snap, m.snap)
 	case dashChatMsg:
-		return msg.err == nil && m.chatErr == nil && m.chatLoaded && m.chatPending == "" && reflect.DeepEqual(msg.conv, m.chat)
+		return msg.err == nil && m.chatErr == nil && m.chatLoaded && m.chatPending == "" && reflect.DeepEqual(m.keepRead(msg.conv), m.chat)
+	case dashOverviewMsg:
+		return m.sameOverview(msg)
+	case tea.MouseReleaseMsg, tea.MouseMotionMsg:
+		return true
 	}
 	return false
 }
@@ -428,6 +439,7 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.git.scheduled = true
 			gitCmd = tea.Tick(dashGitCoalesce, func(time.Time) tea.Msg { return dashGitRefreshMsg{} })
 		}
+		m.orch.stale = m.orch.stale || msg.Changed
 		return m, tea.Batch(cmd, gitCmd, m.waitStream())
 	case dashGitRefreshMsg:
 		m.git.scheduled = false
@@ -462,7 +474,11 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.gitPollDue() {
 			gitCmd = m.fetchGit()
 		}
-		return m, tea.Batch(cmd, chatCmd, gitCmd, m.tick())
+		var overviewCmd tea.Cmd
+		if m.overviewDue() {
+			overviewCmd = m.fetchOverview()
+		}
+		return m, tea.Batch(cmd, chatCmd, gitCmd, overviewCmd, m.tick())
 	case dashActionMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -498,6 +514,14 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyChat(msg)
 	case dashChatSentMsg:
 		return m.applyChatSent(msg)
+	case dashOverviewMsg:
+		return m.applyOverview(msg)
+	case tea.MouseWheelMsg:
+		return m.handleWheel(msg), nil
+	case tea.MouseClickMsg:
+		return m.handleClick(msg), nil
+	case tea.MouseReleaseMsg, tea.MouseMotionMsg:
+		return m, nil
 	case dashGitMsg:
 		return m.applyGit(msg)
 	case dashGitWatchEndedMsg:
@@ -625,13 +649,24 @@ func (m dashModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleSettingsKey(msg)
 	case modeGit:
 		return m.handleGitKey(msg)
+	case modeOrchestrator:
+		return m.handleOverviewKey(keyName)
 	}
 	return m.handleBrowseKey(keyName)
 }
 
 func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 	m.flash = ""
+	if m.boardOn() && m.focus == paneSessions && !m.detailOpen {
+		if next, moved := m.moveBoard(keyName); moved {
+			return next, nil
+		}
+	}
 	switch keyName {
+	case "b":
+		return m.toggleBoard(), nil
+	case "v":
+		return m.beginOverview()
 	case "q":
 		return m.requestQuit()
 	case "?":
@@ -758,6 +793,9 @@ func (m dashModel) openDetail() (tea.Model, tea.Cmd) {
 	sess, ok := m.selected()
 	if !ok {
 		return m, nil
+	}
+	if sess.Kind == "orchestrator" {
+		return m.openOverview(sess.ID)
 	}
 	m.detailOpen = true
 	if m.detail.SessionID != sess.ID {
@@ -1122,7 +1160,14 @@ func (m dashModel) visibleSessions() []dashSession {
 		if query != "" && !strings.Contains(dashSearchText(s), query) {
 			continue
 		}
+		if m.boardOn() && !dashOnBoard(s) {
+			continue
+		}
 		out = append(out, s)
+	}
+	if m.boardOn() {
+		dashSortBoard(out)
+		return out
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]

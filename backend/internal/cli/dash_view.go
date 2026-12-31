@@ -325,6 +325,9 @@ func (m dashModel) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
 	v.ReportFocus = true
+	if m.mode == modeChat && m.prefs.ChatMouse || m.mode == modeOrchestrator {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	if m.canvasReady {
 		v.BackgroundColor, v.ForegroundColor = m.canvasBG, m.canvasFG
 	}
@@ -470,7 +473,8 @@ func clipLines(lines []string, h, keep int) []string {
 	return lines[start:end]
 }
 
-func (m dashModel) renderMain(w, h int) []string {
+// renderNotice is the daemon trouble shown above most views.
+func (m dashModel) renderNotice() []string {
 	var lines []string
 	if m.daemonDown {
 		lines = append(lines,
@@ -480,6 +484,16 @@ func (m dashModel) renderMain(w, h int) []string {
 	} else if m.fetchErr != nil {
 		lines = append(lines, lipgloss.NewStyle().Foreground(dashColorFailure).Render("Refresh failed: "+dashClean(m.fetchErr.Error())), "")
 	}
+	return lines
+}
+
+// mainHeight is the height of a view under the notice.
+func (m dashModel) mainHeight() int {
+	return m.bodyHeight() - len(m.renderNotice())
+}
+
+func (m dashModel) renderMain(w, h int) []string {
+	lines := m.renderNotice()
 	switch {
 	case m.mode == modeSettings:
 		return m.renderSettings(w, h)
@@ -500,7 +514,9 @@ func (m dashModel) renderMain(w, h int) []string {
 	case m.mode == modeNewChat:
 		return append(lines, m.renderNewChat(w)...)
 	case m.mode == modeChat:
-		return append(lines, m.renderChat(w, h-len(lines))...)
+		return append(lines, m.renderChat(w)...)
+	case m.mode == modeOrchestrator:
+		return append(lines, m.renderOverview(w, h-len(lines))...)
 	case !m.loaded:
 		if m.daemonDown {
 			return lines
@@ -508,6 +524,9 @@ func (m dashModel) renderMain(w, h int) []string {
 		return append(lines, dashMuted.Render("Loading…"))
 	case m.detailOpen:
 		return clipLines(append(lines, m.renderDetail(w)...), h, 0)
+	}
+	if m.boardOn() && (len(m.snap.Projects) > 0 || len(m.snap.Sessions) > 0) {
+		return append(lines, m.renderBoard(w, h-len(lines))...)
 	}
 	head := len(lines)
 	table, selLine := m.renderTable(w)
@@ -912,6 +931,8 @@ func (m dashModel) renderHelp(w int) []string {
 		{"g / G", "First / last"},
 		{"tab, h / l", "Switch between projects and sessions"},
 		{"enter", "Open session details; on a project, chat with its orchestrator"},
+		{"b", "Switch between the list and the board"},
+		{"v", "Orchestrator overview: its workers, reports and questions"},
 		{"space", "Show or hide a project's workers in the sidebar"},
 		{"O", "Chat with the project's orchestrator, starting it if needed"},
 		{"esc", "Close details or clear the filter"},
@@ -981,7 +1002,9 @@ func (m dashModel) renderFooter(width int) string {
 			hints = "tab switch field · enter start chat · ctrl+j newline · esc cancel"
 		}
 	case modeChat:
-		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn scroll · esc back"
+		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn or wheel scroll · esc back"
+	case modeOrchestrator:
+		hints = "o chat with it · j/k worker · enter open worker · pgup/pgdn scroll · ctrl+o next orchestrator · esc back"
 	case modeGit:
 		hints = "j/k move · enter do it · o chat · r refresh · esc back"
 		if m.git.confirm != nil {
@@ -1013,11 +1036,13 @@ func (m dashModel) renderFooter(width int) string {
 			} else if m.projectCursor > 0 && m.prefs.OpenOrchestrator {
 				enter = "chat with orchestrator"
 			}
-			hints = "j/k move · enter " + enter + " · space workers · tab sessions · s settings · a add project · n new worker · ? help · q quit"
+			hints = "j/k move · enter " + enter + " · v overview · space workers · tab sessions · s settings · a add project · n new worker · ? help · q quit"
 		case m.detailOpen:
 			hints = "j/k next session · esc back · enter chat · p git & PR · m message · x kill · ? help · q quit"
+		case m.boardOn():
+			hints = "arrows move · enter details · o chat · v orchestrator · O its chat · p git & PR · b list · / filter · n new worker · s settings · ? help · q quit"
 		default:
-			hints = "j/k move · enter details · o chat · O orchestrator · p git & PR · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
+			hints = "j/k move · enter details · b board · v orchestrator · o chat · O orchestrator · p git & PR · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
 		}
 	}
 	return dashMuted.Render(fitText(hints, width))
