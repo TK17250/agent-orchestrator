@@ -544,6 +544,7 @@ type dashTranscript struct {
 
 type dashTranscriptKey struct {
 	first      *dashChatEntry
+	live       *string
 	count, w   int
 	more, dark bool
 	agent      string
@@ -565,8 +566,12 @@ func (m dashModel) wrappedTranscript(w int) []string {
 	if s, ok := m.chatSession(); ok && s.Harness != "" {
 		agent = s.Harness
 	}
-	key := dashTranscriptKey{count: len(m.chat.Entries), w: w, more: m.chat.HasMoreBefore, dark: m.dark(), agent: agent, theme: m.prefs.Theme}
-	if key.count > 0 {
+	entries := m.chatEntries()
+	key := dashTranscriptKey{count: len(entries), w: w, more: m.chat.HasMoreBefore, dark: m.dark(), agent: agent, theme: m.prefs.Theme}
+	if len(m.term.lines) > 0 {
+		key.live = &m.term.lines[0]
+	}
+	if key.count > 0 && len(m.chat.Entries) > 0 {
 		key.first = &m.chat.Entries[0]
 	}
 	if m.transcript.key == key && key.count > 0 {
@@ -576,9 +581,9 @@ func (m dashModel) wrappedTranscript(w int) []string {
 	if m.chat.HasMoreBefore {
 		lines = append(lines, dashMuted.Render("Earlier messages are not shown."), "")
 	}
-	starts := make([]int, 0, len(m.chat.Entries))
-	for i, e := range m.chat.Entries {
-		if i > 0 && e.Kind != "activity" && m.chat.Entries[i-1].Kind == "activity" {
+	starts := make([]int, 0, len(entries))
+	for i, e := range entries {
+		if i > 0 && e.Kind != "activity" && entries[i-1].Kind == "activity" {
 			lines = append(lines, "")
 		}
 		starts = append(starts, len(lines))
@@ -605,6 +610,12 @@ func (m dashModel) wrappedTranscript(w int) []string {
 		case "activity":
 			text, style := dashActivityLine(e)
 			lines = append(lines, style.Render(fitText("  "+text, w)))
+		case dashEntryLive:
+			lines = append(lines, dashBold.Render(dashClean(agent))+dashMuted.Render(" …"))
+			for _, line := range m.term.lines {
+				lines = append(lines, strings.TrimRight("  "+ansi.Truncate(line, max(w-2, 1), "…"), " "))
+			}
+			lines = append(lines, "")
 		case dashEntryError:
 			lines = append(lines, dashErrorBlock("The agent stopped: "+e.Text, w)...)
 			lines = append(lines, "")
@@ -666,6 +677,9 @@ func (m dashModel) renderChat(w int) []string {
 	switch {
 	case m.chat.Mode == sessionModeTUI:
 		state = "Terminal"
+		if s, ok := m.chatSession(); ok && m.liveHandle() != "" {
+			state = dashActivityLabel(s.Activity.State)
+		}
 	case m.chat.Controller != "":
 		state = dashSentence(m.chat.Controller)
 	}

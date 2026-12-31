@@ -64,7 +64,7 @@ func (m dashModel) chatStart(body []string) int {
 	if m.chatTop == nil {
 		return end
 	}
-	at, ok := m.chatTop.find(m.chat.Entries)
+	at, ok := m.chatTop.find(m.chatEntries())
 	if !ok || at >= len(m.transcript.starts) {
 		return 0
 	}
@@ -76,12 +76,13 @@ func (m dashModel) scrollChat(lines int) dashModel {
 	body := m.renderChatBody(m.mainWidth())
 	end := max(len(body)-m.chatViewHeight(), 0)
 	start := clampInt(m.chatStart(body)+lines, 0, end)
-	if start == end || len(m.chat.Entries) == 0 {
+	entries := m.chatEntries()
+	if start == end || len(entries) == 0 {
 		m.chatTop = nil
 		return m
 	}
 	if m.chatTop == nil {
-		m.chatSeen = m.chat.Entries[len(m.chat.Entries)-1].Sequence
+		m.chatSeen = entries[len(entries)-1].Sequence
 	}
 	line, at := start-m.chatTranscriptAt(), 0
 	for i, first := range m.transcript.starts {
@@ -89,7 +90,7 @@ func (m dashModel) scrollChat(lines int) dashModel {
 			at = i
 		}
 	}
-	m.chatTop = &dashChatAnchor{entry: m.chat.Entries[at], index: at, offset: line - m.transcript.starts[at]}
+	m.chatTop = &dashChatAnchor{entry: entries[at], index: at, offset: line - m.transcript.starts[at]}
 	return m
 }
 

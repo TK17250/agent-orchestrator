@@ -173,6 +173,8 @@ type dashModel struct {
 	chatFromOverview bool
 	// chatStale is set when the open chat changed since it was last read.
 	chatStale bool
+	// term is the open turn of a terminal session in the chat view.
+	term dashLive
 	// chatDrafts keeps unsent text per session while another chat is open.
 	chatDrafts map[string]string
 
@@ -382,7 +384,7 @@ func (m dashModel) keepsFrame(msg tea.Msg) bool {
 		return msg.Connected == m.live
 	case dashTickMsg:
 		return m.canvasReady
-	case dashRefreshMsg:
+	case dashRefreshMsg, dashLiveMsg:
 		return true
 	case dashSnapshotMsg:
 		return msg.err == nil && m.loaded && !m.daemonDown && m.fetchErr == nil && !m.detailOpen &&
@@ -398,6 +400,16 @@ func (m dashModel) keepsFrame(msg tea.Msg) bool {
 }
 
 func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	model, ok := next.(dashModel)
+	if !ok {
+		return next, cmd
+	}
+	liveCmd := model.syncLive()
+	return model, tea.Batch(cmd, liveCmd)
+}
+
+func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.keepsFrame(msg) {
 		m.frame.valid = false
 	}
@@ -516,6 +528,8 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyChatSent(msg)
 	case dashOverviewMsg:
 		return m.applyOverview(msg)
+	case dashLiveMsg:
+		return m.applyLive(msg), nil
 	case tea.MouseWheelMsg:
 		return m.handleWheel(msg), nil
 	case tea.MouseClickMsg:

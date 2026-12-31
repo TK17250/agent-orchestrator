@@ -259,7 +259,17 @@ seconds with [resource saving](#resource-use) off).
 
 A session that runs in a terminal (TUI mode) has no live transcript. Its chat
 view says so and shows its 10 most recent turns, and what you send is typed into
-its terminal the way `ao send` does.
+its terminal the way `ao send` does. While its agent works, the open turn is read
+from the terminal itself: messages, tool steps, partial text and any question
+appear under the finished turns, at most twice a second. Without the agent's
+message box and status rows, it is the text on the agent's screen, so long tool
+output is as shortened as it is there. When the turn ends, the saved reply
+replaces it. Scrolled up, the lines on screen stay as they are until you return
+to the bottom.
+
+The dashboard only watches that terminal and never types into it this way. If
+the desktop app has it open, the desktop app's size is kept; otherwise the
+terminal takes the width of the chat.
 
 Sending to a session whose agent has exited starts the agent again first, then
 delivers the message. A message that could not be sent stays in the box with the
@@ -354,6 +364,7 @@ work, Always, or Never):
 | --- | --- |
 | Board or settings on screen | at most every 3 seconds |
 | A chat on screen | at most every 10 seconds; the chat itself reads on its own schedule |
+| A working terminal session's chat on screen | its terminal is followed over one socket, closed when you leave the chat or the turn ends; redrawn at most twice a second |
 | Orchestrator overview on screen | at most every 6 seconds for its chat and reports; nothing while it is closed |
 | Terminal in the background, where the terminal reports focus | at most every 15 seconds; returning refreshes at once |
 
@@ -484,6 +495,7 @@ sessions without a persistent host, as any daemon restart does.
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
 | Starting an exited agent before sending | `POST /api/v1/sessions/{id}/resume-agent` |
 | Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120` |
+| A terminal session's open turn | `GET /mux` (WebSocket, held while its chat is open and its agent works) |
 | Orchestrator overview | `GET /api/v1/sessions/{id}/conversation?limit=40`, `GET /api/v1/reports?projectId=<id>` |
 | Finding a project already registered for a folder | `GET /api/v1/projects`, `GET /api/v1/projects/{id}` |
 | Change stream | `GET /api/v1/events?after=latest` |
@@ -497,7 +509,7 @@ indentation.
 
 ## Not yet supported
 
-- Attaching to a session's live terminal. Use the desktop app; for chat use
+- Typing directly into a session's live terminal. Use the desktop app; for chat use
   the chat view.
 - Answering approvals and questions, attachments, model and effort choice,
   side chats, and editing earlier messages in the chat view. Use the desktop

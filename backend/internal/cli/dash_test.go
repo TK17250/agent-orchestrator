@@ -34,6 +34,8 @@ type fakeDashBackend struct {
 	spawnID  string
 	spawnErr error
 	details  []string
+	followed []string
+	screen   *dashScreen
 
 	addReqs   []dashAddProjectRequest
 	addRes    func(dashAddProjectRequest) (dashAddProjectResult, error)
@@ -929,6 +931,12 @@ func TestDashTableColumnsShareSpareWidth(t *testing.T) {
 	if got := widths(60); got["Branch"] != 0 || got["Agent"] != 0 || got["Session"] < 18 {
 		t.Fatalf("60 cells should drop branch and agent and keep the name: %v", got)
 	}
+}
+
+func (f *fakeDashBackend) FollowTerminal(_ context.Context, handle string, _, _ int, screen *dashScreen) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.followed, f.screen = append(f.followed, handle), screen
 }
 
 func (f *fakeDashBackend) GitState(context.Context, string) (dashGitState, error) { return f.git, nil }

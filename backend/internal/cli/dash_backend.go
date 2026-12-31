@@ -56,6 +56,8 @@ type dashBackend interface {
 	Settings(ctx context.Context, page string) ([]dashSetting, error)
 	// SleepIdleChats sets whether idle chat agents are stopped to free memory.
 	SleepIdleChats(ctx context.Context, on bool) error
+	// FollowTerminal shows a session's terminal on screen until ctx ends.
+	FollowTerminal(ctx context.Context, handle string, cols, rows int, screen *dashScreen)
 	// Watch follows the daemon's change stream until ctx ends, reporting
 	// connection state and coalesced change signals on out.
 	Watch(ctx context.Context, project string, out chan<- dashStreamEvent)
@@ -73,8 +75,9 @@ type dashSessionDTO struct {
 	LastEventAt    time.Time `json:"lastEventAt"`
 	// ChatProviderPreserved reports a live persistent Chat host that outlives
 	// the daemon; false also covers unknown ownership.
-	ChatProviderPreserved bool `json:"chatProviderPreserved"`
-	NeedsResume           bool `json:"needsResume"`
+	ChatProviderPreserved bool   `json:"chatProviderPreserved"`
+	NeedsResume           bool   `json:"needsResume"`
+	TerminalHandleID      string `json:"terminalHandleId"`
 	// BotWorker is set when a bot's home session started this one.
 	BotWorker bool `json:"-"`
 }
