@@ -27,25 +27,26 @@ project or standalone, chat with any session, and change settings.
 ## Layout
 
 ```
-All projects                                                      2 need you   1 working
-
-Projects                      Session             Agent        Status           …
-› All projects         5
-  ▸ API                2   API  2
-  ▾ Web app            3   ›▲ Pick a queue        claude-code  Needs input      …
-    ◐ Fix login redirect    ▲ Migrate schema      codex        CI failing       …
-    ◆ Add rate limiter
-                           Web app  3
-                              Orchestrator        claude-code  Idle             …
-                            ◐ Fix login redirect  codex        Working          …
-                            ◆ Add rate limiter    claude-code  Awaiting review  …
-
+All projects                                      5 sessions   1 working   2 need you   ● Live
+────────────────────────┬─────────────────────────────────────────────────────────────────────
+Projects                │    Session             Agent        Status           …
+› All projects        5 │
+  ▸ API               2 │ API  2
+  ▾ Web app           3 │ ›▲ Pick a queue        claude-code  Needs input      …
+    ◐ Fix login redire… │  ▲ Migrate schema      codex        CI failing       …
+    ◆ Add rate limiter  │
+                        │ Web app  3
+                        │    Orchestrator        claude-code  Idle             …
+                        │  ◐ Fix login redirect  codex        Working          …
+                        │  ◆ Add rate limiter    claude-code  Awaiting review  …
+────────────────────────┴─────────────────────────────────────────────────────────────────────
 enter open   o chat   b board   v orchestrator   p git   n new worker   / filter   ? help
 ```
 
-- **Header:** the scope, and how many sessions need you or are working. The
-  connection shows only when something is off: `Polling` while the change
-  stream is not attached, `Daemon not reachable` when the daemon is down.
+- **Header:** the scope, how many sessions there are, are working and need you,
+  and the connection: `● Live` while the change stream is attached,
+  `○ Polling` while it is not, `● Daemon not reachable` when the daemon is
+  down. A narrow terminal drops counts from the left and keeps the connection.
 - **Footer:** the current screen's main keys. Those that do not fit are left
   out whole; `?` lists them all, and says who owns the daemon.
 - **Projects sidebar:** a compact directory, as in the desktop app. Choosing a

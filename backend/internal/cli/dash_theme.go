@@ -132,6 +132,7 @@ func dashApplyTheme(id string, dark bool) (background, foreground color.Color) {
 	dashColorSelected = lipgloss.Color(p.element)
 	dashColorAccent = lipgloss.Color(p.accent)
 	dashMuted = lipgloss.NewStyle().Foreground(dashColorMuted)
+	dashRule = lipgloss.NewStyle().Foreground(lipgloss.Blend1D(5, lipgloss.Color(p.bg), lipgloss.Color(p.text))[1])
 	if !named {
 		return nil, nil
 	}

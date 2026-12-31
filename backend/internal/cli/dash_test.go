@@ -233,7 +233,7 @@ func TestDashViewRendersSessionsGroupedByProject(t *testing.T) {
 
 	want := []string{
 		"All projects",
-		"2 need you   1 working   Polling",
+		"5 sessions   1 working   2 need you   ○ Polling",
 		"Projects",
 		"› All projects",
 		"  ▸ API",
@@ -596,7 +596,7 @@ func TestDashDaemonDownShowsStartHintAndPollsFaster(t *testing.T) {
 	down := daemonUnavailableError{message: "Orchestrator daemon is not running — start it with `ao start`", cause: errDaemonNotRunning}
 	m = dashUpdate(t, m, dashSnapshotMsg{err: down})
 	screen := plainScreen(m)
-	for _, w := range []string{"Daemon not reachable", "The Orchestrator daemon is not reachable.", "Start it with `ao start`", "Fix login redirect"} {
+	for _, w := range []string{"● Daemon not reachable", "The Orchestrator daemon is not reachable.", "Start it with `ao start`", "Fix login redirect"} {
 		if !strings.Contains(screen, w) {
 			t.Fatalf("daemon-down screen missing %q (stale rows stay visible):\n%s", w, screen)
 		}
@@ -627,8 +627,8 @@ func TestDashLivePollsRarelyAndCoalescesChanges(t *testing.T) {
 	m.lastFetch = clock
 
 	m, _ = dashUpdateCmd(t, m, dashStreamMsg{Connected: true})
-	if !m.live || strings.Contains(plainScreen(m), "Polling") {
-		t.Fatalf("a connected stream should not say Polling")
+	if !m.live || !strings.Contains(plainScreen(m), "● Live") {
+		t.Fatalf("a connected stream should show Live")
 	}
 	clock = clock.Add(dashPollOffline)
 	m, _ = dashUpdateCmd(t, m, dashTickMsg(clock))
@@ -658,7 +658,7 @@ func TestDashLivePollsRarelyAndCoalescesChanges(t *testing.T) {
 	}
 
 	m = dashUpdate(t, m, dashStreamMsg{Connected: false})
-	if m.live || !strings.Contains(plainScreen(m), "Polling") {
+	if m.live || !strings.Contains(plainScreen(m), "○ Polling") {
 		t.Fatalf("a dropped stream should fall back to polling")
 	}
 }

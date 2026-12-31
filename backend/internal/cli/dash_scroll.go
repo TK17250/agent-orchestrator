@@ -13,7 +13,7 @@ const (
 	dashWheelLines = 3
 	// dashChatHead is the lines above the transcript: the title and a blank.
 	dashChatHead = 2
-	// dashChatBarLines is a blank and the scroll buttons.
+	// dashChatBarLines is a rule and the scroll buttons.
 	dashChatBarLines = 2
 )
 

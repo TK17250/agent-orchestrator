@@ -684,7 +684,7 @@ func (m dashModel) renderChat(w int) []string {
 		visible = append(visible, "")
 	}
 	lines = append(lines, visible...)
-	lines = append(lines, "")
+	lines = append(lines, dashRule.Render(strings.Repeat("─", max(w, 1))))
 	bar := ""
 	for _, part := range m.chatBar(body, w) {
 		bar += part.style.Render(part.text)

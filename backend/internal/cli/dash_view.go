@@ -29,6 +29,7 @@ var (
 	dashColorAccent   = lipgloss.Color("#338ad3")
 
 	dashMuted = lipgloss.NewStyle().Foreground(dashColorMuted)
+	dashRule  = lipgloss.NewStyle().Foreground(lipgloss.Color("#4a4a4a"))
 	dashBold  = lipgloss.NewStyle().Bold(true)
 	dashPlain = lipgloss.NewStyle()
 )
@@ -321,16 +322,22 @@ func (m dashModel) View() tea.View {
 
 func (m dashModel) render() string {
 	width := max(m.width, 20)
-	blank := strings.Repeat(" ", width)
-	lines := []string{fitLine(m.renderHeader(width), width), blank}
+	sw := m.sidebarWidth()
+	rule := func(joint string) string {
+		if sw == 0 {
+			return dashRule.Render(strings.Repeat("─", width))
+		}
+		return dashRule.Render(strings.Repeat("─", sw+1) + joint + strings.Repeat("─", max(width-sw-2, 0)))
+	}
+	lines := []string{fitLine(m.renderHeader(width), width), rule("┬")}
 
 	bodyH := m.bodyHeight()
 	mainLines := m.renderMain(m.mainWidth(), bodyH)
-	sw := m.sidebarWidth()
 	var sideLines []string
 	if sw > 0 {
 		sideLines = m.renderSidebar(sw, bodyH)
 	}
+	divider := dashRule.Render(" │ ")
 	for i := range bodyH {
 		main := ""
 		if i < len(mainLines) {
@@ -344,9 +351,9 @@ func (m dashModel) render() string {
 		if i < len(sideLines) {
 			side = sideLines[i]
 		}
-		lines = append(lines, fitLine(side, sw)+"   "+fitLine(main, m.mainWidth()))
+		lines = append(lines, fitLine(side, sw)+divider+fitLine(main, m.mainWidth()))
 	}
-	lines = append(lines, blank, fitLine(m.renderFooter(width), width))
+	lines = append(lines, rule("┴"), fitLine(m.renderFooter(width), width))
 	return strings.Join(lines, "\n")
 }
 
@@ -371,6 +378,9 @@ func (m dashModel) renderHeader(width int) string {
 				needYou++
 			}
 		}
+		right = append(right,
+			dashMuted.Render(fmt.Sprintf("%d session%s", len(m.snap.Sessions), pluralS(len(m.snap.Sessions)))),
+			dashMuted.Render(fmt.Sprintf("%d working", working)))
 		if needYou > 0 {
 			verb := "need"
 			if needYou == 1 {
@@ -378,17 +388,20 @@ func (m dashModel) renderHeader(width int) string {
 			}
 			right = append(right, toneAttention.style().Render(fmt.Sprintf("%d %s you", needYou, verb)))
 		}
-		if working > 0 {
-			right = append(right, dashMuted.Render(fmt.Sprintf("%d working", working)))
-		}
 	}
 	switch {
 	case m.daemonDown:
-		right = append(right, lipgloss.NewStyle().Foreground(dashColorFailure).Render("Daemon not reachable"))
-	case !m.live:
-		right = append(right, dashMuted.Render("Polling"))
+		right = append(right, lipgloss.NewStyle().Foreground(dashColorFailure).Render("● Daemon not reachable"))
+	case m.live:
+		right = append(right, toneReady.style().Render("● Live"))
+	default:
+		right = append(right, dashMuted.Render("○ Polling"))
 	}
 	status := strings.Join(right, "   ")
+	for len(right) > 1 && ansi.StringWidth(left)+2+ansi.StringWidth(status) > width {
+		right = right[1:]
+		status = strings.Join(right, "   ")
+	}
 	gap := width - ansi.StringWidth(left) - ansi.StringWidth(status)
 	if gap < 2 {
 		return left
