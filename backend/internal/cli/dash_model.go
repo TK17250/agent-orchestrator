@@ -214,11 +214,11 @@ func newDashModel(ctx context.Context, backend dashBackend, scope string, stream
 	filter.Prompt = "/"
 	filter.Placeholder = "filter sessions"
 
-	compose := newDashTextarea("Message")
+	compose := newDashTextarea("Write a message")
 
 	name := textinput.New()
 	name.Prompt = ""
-	name.Placeholder = "Task name"
+	name.Placeholder = "A few words"
 	name.CharLimit = maxDisplayNameLen
 
 	m := dashModel{

@@ -232,8 +232,8 @@ func TestDashViewRendersSessionsGroupedByProject(t *testing.T) {
 	screen := plainScreen(m)
 
 	want := []string{
-		"Agent Orchestrator · All projects",
-		"5 sessions · 1 working · 2 need you   ○ Polling",
+		"All projects",
+		"2 need you   1 working   Polling",
 		"Projects",
 		"› All projects",
 		"  ▸ API",
@@ -245,16 +245,15 @@ func TestDashViewRendersSessionsGroupedByProject(t *testing.T) {
 		"API  2",
 		"Web app  3",
 		"▲ Pick a queue",
-		"Worker       claude-code Needs input",
+		"claude-code  Needs input",
 		"▲ Migrate schema",
-		"CI failing          ao/api-1/r… #7     Failing Changes requested 30m ago",
-		"   Session            Kind         Agent       Status              Branch      PR     CI      Review            Updated",
+		"#7      Failing  Changes requested  30m",
+		"   Session",
 		"◐ Fix login redirect",
 		"◆ Add rate limiter",
-		"#42    Passing Review required",
-		"○ web-orch",
-		"Orchestrator",
-		"j/k move · enter details",
+		"#42     Passing  Review required",
+		"  Orchestrator",
+		"enter open   o chat",
 	}
 	for _, w := range want {
 		if !strings.Contains(screen, w) {
@@ -268,7 +267,7 @@ func TestDashViewRendersSessionsGroupedByProject(t *testing.T) {
 	}
 	// Projects follow sidebar order; the orchestrator leads its project and
 	// workers follow newest first.
-	order := []string{"Pick a queue", "Migrate schema", "web-orch", "Fix login redirect", "Add rate limiter"}
+	order := []string{"Pick a queue", "Migrate schema", "  Orchestrator", "Fix login redirect", "Add rate limiter"}
 	last := -1
 	for _, name := range order {
 		idx := strings.Index(screen, name)
@@ -353,7 +352,7 @@ func TestDashNavigationMovesSelectionAndScopesByProject(t *testing.T) {
 		t.Fatalf("scoping should select the project's first session, got %q", m.selectedID)
 	}
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "Agent Orchestrator · Web app") || strings.Contains(screen, "Pick a queue") {
+	if !strings.Contains(screen, "Web app  ") || strings.Contains(screen, "Pick a queue") {
 		t.Fatalf("scoped screen should show only Web app:\n%s", screen)
 	}
 	m = dashUpdate(t, m, dashKey("enter"))
@@ -393,7 +392,7 @@ func TestDashFilterNarrowsAndEscClears(t *testing.T) {
 		t.Fatalf("filter should move selection onto a match, got %q", m.selectedID)
 	}
 	m = dashUpdate(t, m, dashKey("enter"))
-	if m.mode != modeBrowse || !strings.Contains(plainScreen(m), "Filtered by “#42” · esc clears") {
+	if m.mode != modeBrowse || !strings.Contains(plainScreen(m), "Filter: #42   esc clear") {
 		t.Fatalf("enter keeps the filter and returns to browsing:\n%s", plainScreen(m))
 	}
 	m = dashUpdate(t, m, dashKey("esc"))
@@ -430,24 +429,23 @@ func TestDashDetailShowsMetadataPRReportsAndTurns(t *testing.T) {
 	m = dashUpdate(t, m, cmd())
 	screen := plainScreen(m)
 	for _, w := range []string{
-		"◆ Add rate limiter",
-		"Awaiting review · In review",
+		"Add rate limiter",
+		"◆ Awaiting review   In review",
 		"Session    web-2",
 		"Project    Web app",
-		"Kind       Worker",
 		"Agent      claude-code",
 		"Branch     feat/rate-limit",
-		"Activity   Idle · 2m ago",
+		"Activity   Idle  2m ago",
 		"Created    1h ago",
 		"Pull requests",
-		"#42 · Open · CI passing · Review required · 2 unresolved threads",
+		"#42    Open     CI passing   Review required     2 unresolved",
 		"https://github.com/acme/web/pull/42",
 		"Reports",
 		"5m ago   Checkpoint   Added the limiter middleware",
-		"Recent turns (1 of 4)",
-		"20m ago  User: Add a rate limiter to the API",
-		"Agent: Done, see PR #42",
-		"j/k next session · esc back",
+		"Recent turns",
+		"20m ago  Add a rate limiter to the API",
+		"Done, see PR #42",
+		"enter chat   esc back",
 	} {
 		if !strings.Contains(screen, w) {
 			t.Fatalf("detail missing %q:\n%s", w, screen)
@@ -476,7 +474,7 @@ func TestDashKillAsksFirst(t *testing.T) {
 	if m.mode != modeKill {
 		t.Fatalf("x should ask for confirmation")
 	}
-	if screen := plainScreen(m); !strings.Contains(screen, "Kill Pick a queue (api-2)?") || !strings.Contains(screen, "Press y to kill") {
+	if screen := plainScreen(m); !strings.Contains(screen, "Kill Pick a queue (api-2)?") || !strings.Contains(screen, "y kill") {
 		t.Fatalf("confirmation missing:\n%s", screen)
 	}
 	m, cmd := dashUpdateCmd(t, m, dashKey("n"))
@@ -598,7 +596,7 @@ func TestDashDaemonDownShowsStartHintAndPollsFaster(t *testing.T) {
 	down := daemonUnavailableError{message: "Orchestrator daemon is not running — start it with `ao start`", cause: errDaemonNotRunning}
 	m = dashUpdate(t, m, dashSnapshotMsg{err: down})
 	screen := plainScreen(m)
-	for _, w := range []string{"● Daemon not reachable", "The Orchestrator daemon is not reachable.", "Start it with `ao start`", "Fix login redirect"} {
+	for _, w := range []string{"Daemon not reachable", "The Orchestrator daemon is not reachable.", "Start it with `ao start`", "Fix login redirect"} {
 		if !strings.Contains(screen, w) {
 			t.Fatalf("daemon-down screen missing %q (stale rows stay visible):\n%s", w, screen)
 		}
@@ -629,8 +627,8 @@ func TestDashLivePollsRarelyAndCoalescesChanges(t *testing.T) {
 	m.lastFetch = clock
 
 	m, _ = dashUpdateCmd(t, m, dashStreamMsg{Connected: true})
-	if !m.live || !strings.Contains(plainScreen(m), "● Live") {
-		t.Fatalf("connected stream should show Live")
+	if !m.live || strings.Contains(plainScreen(m), "Polling") {
+		t.Fatalf("a connected stream should not say Polling")
 	}
 	clock = clock.Add(dashPollOffline)
 	m, _ = dashUpdateCmd(t, m, dashTickMsg(clock))
@@ -660,7 +658,7 @@ func TestDashLivePollsRarelyAndCoalescesChanges(t *testing.T) {
 	}
 
 	m = dashUpdate(t, m, dashStreamMsg{Connected: false})
-	if m.live || !strings.Contains(plainScreen(m), "○ Polling") {
+	if m.live || !strings.Contains(plainScreen(m), "Polling") {
 		t.Fatalf("a dropped stream should fall back to polling")
 	}
 }
@@ -668,7 +666,7 @@ func TestDashLivePollsRarelyAndCoalescesChanges(t *testing.T) {
 func TestDashHelpAndQuit(t *testing.T) {
 	m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture()}, 120, 30)
 	m = dashUpdate(t, m, dashKey("?"))
-	if screen := plainScreen(m); !strings.Contains(screen, "Keyboard shortcuts") || !strings.Contains(screen, "Kill the selected session (asks first)") {
+	if screen := plainScreen(m); !strings.Contains(screen, "Keyboard shortcuts") || !strings.Contains(screen, "Kill the session") {
 		t.Fatalf("help missing:\n%s", screen)
 	}
 	m, cmd := dashUpdateCmd(t, m, dashKey("q"))
@@ -912,20 +910,20 @@ func TestDashCommandRequiresTerminal(t *testing.T) {
 func TestDashTableColumnsShareSpareWidth(t *testing.T) {
 	widths := func(w int) map[string]int {
 		out := map[string]int{}
-		total := 2
+		total := 1
 		for _, c := range dashTableColumns(w) {
 			out[c.title] = c.width
-			total += c.width + 1
+			total += c.width + dashColumnGap
 		}
 		if total != w {
 			t.Fatalf("columns at %d fill %d cells", w, total)
 		}
 		return out
 	}
-	if got := widths(139); got["Session"] != 32 || got["Branch"] != 17 {
-		t.Fatalf("139 cells: session %d, branch %d; want 32 and 17", got["Session"], got["Branch"])
+	if got := widths(139); got["Session"] != 32 || got["Branch"] != 23 {
+		t.Fatalf("139 cells: session %d, branch %d; want 32 and 23", got["Session"], got["Branch"])
 	}
-	if got := widths(200); got["Session"] != 32+(200-139-14) || got["Branch"] != 31 {
+	if got := widths(200); got["Session"] != 32+(200-139-8) || got["Branch"] != 31 {
 		t.Fatalf("200 cells: session %d, branch %d", got["Session"], got["Branch"])
 	}
 	if got := widths(60); got["Branch"] != 0 || got["Agent"] != 0 || got["Session"] < 18 {
@@ -1001,7 +999,7 @@ func TestDashOrchestratorOverviewLeadsToItsChatAndWorkers(t *testing.T) {
 	m, cmd := dashUpdateCmd(t, m, dashKey("enter"))
 	m = dashDrain(t, m, cmd)
 	screen := plainScreen(m)
-	for _, want := range []string{"ORCHESTRATOR", "Waiting for your answer", "SQS or Redis?", "Working 1", "Fix login redirect", "Tests hang"} {
+	for _, want := range []string{"Web app orchestrator", "Waiting for your answer", "SQS or Redis?", "Working 1", "Fix login redirect", "Tests hang"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("overview is missing %q:\n%s", want, screen)
 		}
@@ -1028,5 +1026,27 @@ func TestDashOrchestratorOverviewLeadsToItsChatAndWorkers(t *testing.T) {
 	closed = dashUpdate(t, closed, dashStreamMsg{Connected: true, Changed: true})
 	if closed.overviewDue() || backend.overviews != reads {
 		t.Fatal("a closed overview still reads")
+	}
+}
+
+func TestDashScreensHaveNoDotSeparators(t *testing.T) {
+	keys := map[string][]string{
+		"list": nil, "details": {"enter"}, "board": {"b"}, "overview": {"v"}, "chat": {"o"}, "git": {"p"}, "help": {"?"},
+		"settings": {"s"}, "projects": {"tab"}, "new worker": {"n"}, "new chat": {"c"}, "add project": {"a"}, "message": {"m"}, "kill": {"x"},
+	}
+	for name, press := range keys {
+		for _, width := range []int{50, 80, 150} {
+			m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture(), conv: dashChatFixture()}, width, 30)
+			m.projectCursor = len(m.projects())
+			m = dashUpdate(t, m, dashKey("G"))
+			for _, k := range press {
+				var cmd tea.Cmd
+				m, cmd = dashUpdateCmd(t, m, dashKey(k))
+				m = dashDrain(t, m, cmd)
+			}
+			if screen := plainScreen(m); strings.Contains(screen, "·") {
+				t.Errorf("%s at %d columns shows a dot separator:\n%s", name, width, screen)
+			}
+		}
 	}
 }

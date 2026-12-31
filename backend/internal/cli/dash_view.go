@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -57,7 +58,7 @@ func (t dashTone) glyph() string {
 	case toneReady, toneMerged:
 		return "✓"
 	default:
-		return "○"
+		return " "
 	}
 }
 
@@ -166,30 +167,20 @@ func dashStatusText(s dashSession) string {
 	return dashSentence(s.Status)
 }
 
-func dashCILabel(state string) (string, lipgloss.Style) {
+func dashCILabel(state string) string {
 	switch state {
-	case "passing":
-		return "Passing", lipgloss.NewStyle().Foreground(dashColorReady)
-	case "failing":
-		return "Failing", lipgloss.NewStyle().Foreground(dashColorFailure)
-	case "pending":
-		return "Pending", lipgloss.NewStyle().Foreground(dashColorReview)
-	default:
-		return "-", dashMuted
+	case "passing", "failing", "pending":
+		return dashSentence(state)
 	}
+	return ""
 }
 
-func dashReviewLabel(decision string) (string, lipgloss.Style) {
+func dashReviewLabel(decision string) string {
 	switch decision {
-	case "approved":
-		return "Approved", lipgloss.NewStyle().Foreground(dashColorReady)
-	case "changes_requested":
-		return "Changes requested", lipgloss.NewStyle().Foreground(dashColorNeedsYou)
-	case "review_required":
-		return "Review required", lipgloss.NewStyle().Foreground(dashColorReview)
-	default:
-		return "-", dashMuted
+	case "approved", "changes_requested", "review_required":
+		return dashSentence(decision)
 	}
+	return ""
 }
 
 func dashActivityLabel(state string) string {
@@ -203,13 +194,6 @@ func dashActivityLabel(state string) string {
 	default:
 		return dashSentence(state)
 	}
-}
-
-func dashKindLabel(s dashSession) string {
-	if s.Kind == "orchestrator" {
-		return "Orchestrator"
-	}
-	return "Worker"
 }
 
 // dashSentence turns an enum value such as "needs_input" into "Needs input".
@@ -289,7 +273,7 @@ func fitLine(s string, w int) string {
 }
 
 func (m dashModel) sidebarWidth() int {
-	if m.width < 60 {
+	if m.width < 60 || m.mode == modeHelp {
 		return 0
 	}
 	return min(28, max(18, m.width/5))
@@ -337,8 +321,8 @@ func (m dashModel) View() tea.View {
 
 func (m dashModel) render() string {
 	width := max(m.width, 20)
-	rule := dashMuted.Render(strings.Repeat("─", width))
-	lines := []string{fitLine(m.renderHeader(width), width), rule}
+	blank := strings.Repeat(" ", width)
+	lines := []string{fitLine(m.renderHeader(width), width), blank}
 
 	bodyH := m.bodyHeight()
 	mainLines := m.renderMain(m.mainWidth(), bodyH)
@@ -347,7 +331,6 @@ func (m dashModel) render() string {
 	if sw > 0 {
 		sideLines = m.renderSidebar(sw, bodyH)
 	}
-	divider := dashMuted.Render(" │ ")
 	for i := range bodyH {
 		main := ""
 		if i < len(mainLines) {
@@ -361,9 +344,9 @@ func (m dashModel) render() string {
 		if i < len(sideLines) {
 			side = sideLines[i]
 		}
-		lines = append(lines, fitLine(side, sw)+divider+fitLine(main, m.mainWidth()))
+		lines = append(lines, fitLine(side, sw)+"   "+fitLine(main, m.mainWidth()))
 	}
-	lines = append(lines, rule, fitLine(m.renderFooter(width), width))
+	lines = append(lines, blank, fitLine(m.renderFooter(width), width))
 	return strings.Join(lines, "\n")
 }
 
@@ -375,21 +358,9 @@ func (m dashModel) renderHeader(width int) string {
 	} else if m.projectCursor > 0 && m.projectCursor <= len(projects) {
 		scope = dashProjectName(projects[m.projectCursor-1])
 	}
-	left := dashBold.Render("Agent Orchestrator") + dashMuted.Render(" · "+scope)
+	left := dashBold.Render(scope)
 
-	var conn string
-	switch {
-	case m.daemonDown:
-		conn = lipgloss.NewStyle().Foreground(dashColorFailure).Render("● Daemon not reachable")
-	case m.live:
-		conn = lipgloss.NewStyle().Foreground(dashColorReady).Render("● Live")
-	default:
-		conn = dashMuted.Render("○ Polling")
-	}
-	if role := dashClean(m.snap.DaemonRole); role != "" {
-		conn = dashMuted.Render(role+" · ") + conn
-	}
-	right := conn
+	var right []string
 	if m.loaded {
 		working, needYou := 0, 0
 		for _, s := range m.snap.Sessions {
@@ -400,22 +371,29 @@ func (m dashModel) renderHeader(width int) string {
 				needYou++
 			}
 		}
-		counts := fmt.Sprintf("%d session%s · %d working", len(m.snap.Sessions), pluralS(len(m.snap.Sessions)), working)
-		counts = dashMuted.Render(counts)
 		if needYou > 0 {
 			verb := "need"
 			if needYou == 1 {
 				verb = "needs"
 			}
-			counts += dashMuted.Render(" · ") + lipgloss.NewStyle().Foreground(dashColorNeedsYou).Render(fmt.Sprintf("%d %s you", needYou, verb))
+			right = append(right, toneAttention.style().Render(fmt.Sprintf("%d %s you", needYou, verb)))
 		}
-		right = counts + "   " + conn
+		if working > 0 {
+			right = append(right, dashMuted.Render(fmt.Sprintf("%d working", working)))
+		}
 	}
-	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right)
+	switch {
+	case m.daemonDown:
+		right = append(right, lipgloss.NewStyle().Foreground(dashColorFailure).Render("Daemon not reachable"))
+	case !m.live:
+		right = append(right, dashMuted.Render("Polling"))
+	}
+	status := strings.Join(right, "   ")
+	gap := width - ansi.StringWidth(left) - ansi.StringWidth(status)
 	if gap < 2 {
 		return left
 	}
-	return left + strings.Repeat(" ", gap) + right
+	return left + strings.Repeat(" ", gap) + status
 }
 
 func (m dashModel) renderSidebar(w, h int) []string {
@@ -455,7 +433,7 @@ func (m dashModel) renderSidebar(w, h int) []string {
 			}
 		}
 		n := fmt.Sprint(count)
-		lines = append(lines, base.Render(fitText(cursor+" "+fitText(label, w-3-len(n))+" "+n, w)))
+		lines = append(lines, base.Render(cursor+" "+fitText(label, w-3-len(n))+" ")+base.Bold(false).Foreground(dashColorMuted).Render(n))
 	}
 	return clipLines(lines, h, at+1)
 }
@@ -479,7 +457,7 @@ func (m dashModel) renderNotice() []string {
 	if m.daemonDown {
 		lines = append(lines,
 			lipgloss.NewStyle().Foreground(dashColorFailure).Render("The Orchestrator daemon is not reachable."),
-			dashMuted.Render("Start it with `ao start`; this dashboard reconnects on its own."),
+			dashMuted.Render("Start it with `ao start`. This dashboard then reconnects."),
 			"")
 	} else if m.fetchErr != nil {
 		lines = append(lines, lipgloss.NewStyle().Foreground(dashColorFailure).Render("Refresh failed: "+dashClean(m.fetchErr.Error())), "")
@@ -534,6 +512,8 @@ func (m dashModel) renderMain(w, h int) []string {
 	return clipLines(lines, h, head+selLine)
 }
 
+const dashColumnGap = 2
+
 type dashColumn struct {
 	title string
 	width int
@@ -544,7 +524,6 @@ type dashColumn struct {
 func dashTableColumns(w int) []dashColumn {
 	cols := []dashColumn{
 		{title: "Session", width: 18},
-		{title: "Kind", width: 12},
 		{title: "Agent", width: 11},
 		{title: "Status", width: 19},
 		{title: "Branch", width: 11},
@@ -553,11 +532,11 @@ func dashTableColumns(w int) []dashColumn {
 		{title: "Review", width: 17},
 		{title: "Updated", width: 7},
 	}
-	dropOrder := []string{"Branch", "Agent", "Review", "Kind", "Updated", "CI"}
+	dropOrder := []string{"Branch", "Agent", "Review", "Updated", "CI"}
 	used := func() int {
-		total := 2 // indicator
+		total := 1 // cursor and glyph, less the first column's smaller gap
 		for _, c := range cols {
-			total += c.width + 1
+			total += c.width + dashColumnGap
 		}
 		return total
 	}
@@ -592,7 +571,7 @@ func dashTableColumns(w int) []dashColumn {
 func (m dashModel) renderTable(w int) ([]string, int) {
 	var lines []string
 	if q := strings.TrimSpace(m.filter.Value()); q != "" && m.mode != modeFilter {
-		lines = append(lines, dashMuted.Render(fmt.Sprintf("Filtered by “%s” · esc clears", dashClean(q))))
+		lines = append(lines, dashFilterNote(q, w), "")
 	}
 	projects := m.projects()
 	if len(projects) == 0 && len(m.snap.Sessions) == 0 {
@@ -609,10 +588,10 @@ func (m dashModel) renderTable(w int) ([]string, int) {
 	}
 
 	cols := dashTableColumns(w)
-	// Rows are cursor + glyph, then " " + cell per column; align with them.
+	// Rows are cursor + glyph, then a gap + cell per column; align with them.
 	header := "  "
-	for _, c := range cols {
-		header += " " + fitText(c.title, c.width)
+	for i, c := range cols {
+		header += strings.Repeat(" ", dashCellGap(i)) + fitText(c.title, c.width)
 	}
 	lines = append(lines, dashMuted.Render(header))
 
@@ -637,10 +616,7 @@ func (m dashModel) renderTable(w int) ([]string, int) {
 			if name == "" {
 				name = "No project"
 			}
-			if len(lines) > 1 {
-				lines = append(lines, "")
-			}
-			lines = append(lines, dashBold.Render(name)+dashMuted.Render(fmt.Sprintf("  %d", counts[s.ProjectID])))
+			lines = append(lines, "", dashBold.Render(name)+dashMuted.Render(fmt.Sprintf("  %d", counts[s.ProjectID])))
 		}
 		selected := s.ID == m.selectedID
 		if selected {
@@ -668,64 +644,73 @@ func (m dashModel) renderRow(s dashSession, cols []dashColumn, selected bool) st
 	b.WriteString(paint(cursor, dashPlain))
 	b.WriteString(paint(tone.glyph(), tone.style()))
 	pr, ci, review := dashPRCells(s)
-	for _, c := range cols {
+	for i, c := range cols {
 		var text string
 		st := dashPlain
 		switch c.title {
 		case "Session":
-			text = dashSessionTitle(s)
+			text = dashRowTitle(s)
 			if selected {
 				st = st.Bold(true)
 			}
-		case "Kind":
-			text = dashKindLabel(s)
-			st = dashMuted
 		case "Agent":
-			text = emptyDash(dashClean(s.Harness))
+			text = dashClean(s.Harness)
 			st = dashMuted
 		case "Status":
-			text = dashStatusText(s)
-			if tone != toneQuiet {
-				st = tone.style()
-			}
+			text, st = dashStatusText(s), tone.style()
 		case "Branch":
-			text = emptyDash(dashClean(s.Branch))
+			text = dashClean(s.Branch)
 			st = dashMuted
 		case "PR":
 			text = pr
+			st = dashMuted
 		case "CI":
-			text, st = ci.text, ci.style
+			text, st = ci, dashMuted
 		case "Review":
-			text, st = review.text, review.style
+			text, st = review, dashMuted
 		case "Updated":
-			text = dashAge(m, s)
+			text = strings.TrimSuffix(dashAge(m, s), " ago")
 			st = dashMuted
 		}
-		b.WriteString(paint(" ", dashPlain))
+		b.WriteString(paint(strings.Repeat(" ", dashCellGap(i)), dashPlain))
 		b.WriteString(paint(fitText(text, c.width), st))
 	}
 	return b.String()
 }
 
-type dashCell struct {
-	text  string
-	style lipgloss.Style
+// dashCellGap is the space before column i; the first follows the glyph.
+func dashCellGap(i int) int {
+	if i == 0 {
+		return 1
+	}
+	return dashColumnGap
+}
+
+// dashRowTitle names a list row; the orchestrator is its project's.
+func dashRowTitle(s dashSession) string {
+	if s.Kind != "orchestrator" {
+		return dashSessionTitle(s)
+	}
+	return strings.TrimSpace("Orchestrator  " + dashClean(s.DisplayName))
+}
+
+func dashFilterNote(query string, w int) string {
+	note := fitText("Filter: "+dashClean(query), min(w, 8+ansi.StringWidth(dashClean(query))))
+	return note + "   " + dashKeys(w-ansi.StringWidth(note)-3, [2]string{"esc", "clear"})
 }
 
 // dashPRCells summarizes a session's PRs: the first PR's number (with a count
 // of any others), and that PR's CI and review state.
-func dashPRCells(s dashSession) (string, dashCell, dashCell) {
+func dashPRCells(s dashSession) (num, ci, review string) {
 	if len(s.PRList) == 0 {
-		return "-", dashCell{"-", dashMuted}, dashCell{"-", dashMuted}
+		return "", "", ""
 	}
 	pr := s.PRList[0]
-	num := fmt.Sprintf("#%d", pr.Number)
+	num = fmt.Sprintf("#%d", pr.Number)
 	if len(s.PRList) > 1 {
 		num += fmt.Sprintf("+%d", len(s.PRList)-1)
 	}
-	ciText, ciStyle := dashCILabel(pr.CI)
-	reviewText, reviewStyle := dashReviewLabel(pr.Review)
-	return num, dashCell{ciText, ciStyle}, dashCell{reviewText, reviewStyle}
+	return num, dashCILabel(pr.CI), dashReviewLabel(pr.Review)
 }
 
 func dashAge(m dashModel, s dashSession) string {
@@ -745,15 +730,12 @@ func (m dashModel) renderDetail(w int) []string {
 		return []string{dashMuted.Render("No session selected.")}
 	}
 	tone := dashIndicator(s)
-	lines := []string{tone.style().Render(tone.glyph()) + " " + dashBold.Render(dashSessionTitle(s))}
-	status := dashStatusText(s)
-	if tone != toneQuiet {
-		status = tone.style().Render(status)
+	status := tone.style().Render(strings.TrimSpace(tone.glyph() + " " + dashStatusText(s)))
+	if lane := dashLaneLabel(s.KanbanColumn); lane != "" && lane != dashStatusText(s) {
+		status += "   " + dashMuted.Render(lane)
 	}
-	if lane := dashLaneLabel(s.KanbanColumn); lane != "" {
-		status += dashMuted.Render(" · ") + dashLaneColor(s.KanbanColumn).Render(lane)
-	}
-	lines = append(lines, status, "")
+	lines := []string{dashBold.Render(fitText(dashSessionTitle(s), w)), status, ""}
+	lines = append(lines, dashDetailPRs(s, w)...)
 
 	field := func(label, value string) {
 		if strings.TrimSpace(value) == "" {
@@ -769,45 +751,23 @@ func (m dashModel) renderDetail(w int) []string {
 	}
 	agent := dashClean(s.Harness)
 	if model := dashClean(s.Model); model != "" {
-		agent += " · " + model
+		agent += "  " + model
 	}
 	activity := dashActivityLabel(s.Activity.State)
 	if !s.Activity.LastActivityAt.IsZero() {
-		activity += " · " + sessionAge(m.now(), s.Activity.LastActivityAt)
+		activity += "  " + sessionAge(m.now(), s.Activity.LastActivityAt)
 	}
 	field("Session", s.ID)
 	field("Project", project)
-	field("Kind", dashKindLabel(s))
+	if s.Kind == "orchestrator" {
+		field("Kind", "Orchestrator")
+	}
 	field("Agent", agent)
 	field("Branch", dashClean(formatBranchState(s.sessionDTO)))
 	field("Issue", dashClean(s.IssueID))
 	field("Activity", activity)
 	if !s.CreatedAt.IsZero() {
 		field("Created", sessionAge(m.now(), s.CreatedAt))
-	}
-
-	if len(s.PRList) > 0 {
-		lines = append(lines, "", dashBold.Render("Pull requests"))
-		for _, pr := range s.PRList {
-			parts := []string{fmt.Sprintf("#%d", pr.Number)}
-			if state := s.PRStates[pr.Number]; state != "" {
-				parts = append(parts, dashSentence(state))
-			}
-			ciText, ciStyle := dashCILabel(pr.CI)
-			if ciText != "-" {
-				parts = append(parts, ciStyle.Render("CI "+strings.ToLower(ciText)))
-			}
-			if reviewText, reviewStyle := dashReviewLabel(pr.Review); reviewText != "-" {
-				parts = append(parts, reviewStyle.Render(reviewText))
-			}
-			if pr.Threads != nil && *pr.Threads > 0 {
-				parts = append(parts, fmt.Sprintf("%d unresolved thread%s", *pr.Threads, pluralS(*pr.Threads)))
-			}
-			lines = append(lines, "  "+strings.Join(parts, dashMuted.Render(" · ")))
-			if u := dashClean(s.PRURLs[pr.Number]); u != "" {
-				lines = append(lines, "  "+dashMuted.Render(fitText(u, max(w-2, 1))))
-			}
-		}
 	}
 
 	if m.detail.SessionID != s.ID {
@@ -831,15 +791,16 @@ func (m dashModel) renderDetail(w int) []string {
 		}
 	}
 	if len(m.detail.Turns) > 0 {
-		lines = append(lines, "", dashBold.Render(fmt.Sprintf("Recent turns (%d of %d)", len(m.detail.Turns), m.detail.TurnsTotal)))
+		lines = append(lines, "", dashBold.Render("Recent turns"))
 		for _, t := range m.detail.Turns {
-			age := "-"
+			age := ""
 			if !t.At.IsZero() {
 				age = sessionAge(m.now(), t.At)
 			}
-			lines = append(lines,
-				"  "+dashMuted.Render(fitText(age, 8))+" "+fitText("User: "+dashClean(t.UserRequest), max(w-11, 1)),
-				"  "+strings.Repeat(" ", 8)+" "+dashMuted.Render(fitText("Agent: "+emptyDash(dashClean(t.AgentResponse)), max(w-11, 1))))
+			lines = append(lines, "  "+dashMuted.Render(fitText(age, 8))+" "+fitText(dashClean(t.UserRequest), max(w-11, 1)))
+			if reply := dashClean(t.AgentResponse); reply != "" {
+				lines = append(lines, strings.Repeat(" ", 11)+dashMuted.Render(fitText(reply, max(w-11, 1))))
+			}
 		}
 	}
 	if len(m.detail.Reports) == 0 && len(m.detail.Turns) == 0 && len(m.detail.Problems) == 0 {
@@ -870,9 +831,7 @@ func (m dashModel) renderKill(w int) []string {
 		lipgloss.NewStyle().Foreground(dashColorFailure).Bold(true).Render(fitText("Kill "+name+"?", w)),
 		"",
 		"The agent stops and the session moves to the archive.",
-		dashMuted.Render("A worktree with uncommitted changes is kept for inspection."),
-		"",
-		"Press y to kill, any other key to cancel.",
+		dashMuted.Render("Uncommitted changes are kept."),
 	}
 }
 
@@ -891,7 +850,6 @@ func (m dashModel) renderSpawn(w int) []string {
 	}
 	return append([]string{
 		dashBold.Render(fitText("New worker in "+project, w)),
-		dashMuted.Render("Uses the project's worker agent, like `ao spawn`."),
 		"",
 		label("Task name", m.spawnField == 0),
 		"  " + m.spawnName.View(),
@@ -906,7 +864,7 @@ func (m dashModel) renderQuit(w int) []string {
 	lines := []string{
 		dashBold.Render(fitText("Stop the Orchestrator daemon?", w)),
 		"",
-		fmt.Sprintf("ao dash started this daemon, and %d session%s %s mid-turn:", f.Total(), pluralS(f.Total()), isAre(f.Total())),
+		fmt.Sprintf("This dashboard started it, and %d session%s %s mid-turn.", f.Total(), pluralS(f.Total()), isAre(f.Total())),
 	}
 	if f.Interrupted > 0 {
 		lines = append(lines, lipgloss.NewStyle().Foreground(dashColorNeedsYou).Render(
@@ -921,42 +879,74 @@ func (m dashModel) renderQuit(w int) []string {
 	}
 	return append(lines, "",
 		"enter  Stop the daemon",
-		"k      Keep it running in the background (stop it later with `ao stop`)",
-		"esc    Cancel and stay in the dashboard")
+		"k      Keep it running",
+		"esc    Stay in the dashboard")
 }
 
 func (m dashModel) renderHelp(w int) []string {
-	rows := [][2]string{
-		{"j / k, ↓ / ↑", "Move in the focused pane"},
-		{"g / G", "First / last"},
-		{"tab, h / l", "Switch between projects and sessions"},
-		{"enter", "Open session details; on a project, chat with its orchestrator"},
-		{"b", "Switch between the list and the board"},
-		{"v", "Orchestrator overview: its workers, reports and questions"},
-		{"space", "Show or hide a project's workers in the sidebar"},
-		{"O", "Chat with the project's orchestrator, starting it if needed"},
-		{"esc", "Close details or clear the filter"},
-		{"/", "Filter sessions by name, id, branch, agent, status or PR"},
-		{"p", "Commit, push and pull requests (ctrl+g in a chat)"},
-		{"m", "Send a message to the selected session"},
-		{"x", "Kill the selected session (asks first)"},
-		{"n", "Start a new worker in the selected project"},
-		{"c", "Start a new chat in a project or standalone"},
-		{"o", "Chat with the selected session (enter in details)"},
-		{"a", "Add a project: create new, open a folder, or clone"},
-		{"s", "Settings (on a project in the sidebar, that project's)"},
-		{"t", "Pick a color theme"},
-		{"r", "Refresh now"},
-		{"?", "Show or hide this help"},
-		{"q, ctrl+c", "Quit"},
+	groups := [][][2]string{{
+		{"j k ↓ ↑", "Move"},
+		{"g G", "First, last"},
+		{"tab h l", "Switch pane"},
+		{"enter", "Open"},
+		{"esc", "Close or clear"},
+		{"/", "Filter sessions"},
+		{"r", "Refresh"},
+	}, {
+		{"b", "List or board"},
+		{"v", "Orchestrator"},
+		{"space", "Project's workers"},
+		{"s", "Settings"},
+		{"t", "Color theme"},
+		{"q", "Quit"},
+	}, {
+		{"o", "Session chat"},
+		{"O", "Orchestrator chat"},
+		{"m", "Send a message"},
+		{"p", "Commit, push, PR"},
+		{"x", "Kill the session"},
+	}, {
+		{"n", "New worker"},
+		{"c", "New chat"},
+		{"a", "Add project"},
+	}}
+	column := func(groups [][][2]string, w int, gap bool) []string {
+		var out []string
+		for i, g := range groups {
+			if i > 0 && gap {
+				out = append(out, "")
+			}
+			for _, r := range g {
+				out = append(out, fitText(r[0], 9)+dashMuted.Render(fitText(r[1], max(w-9, 1))))
+			}
+		}
+		return out
 	}
-	lines := make([]string, 0, len(rows)+4)
-	lines = append(lines, dashBold.Render("Keyboard shortcuts"), "")
-	for _, r := range rows {
-		lines = append(lines, fitText(r[0], 14)+" "+dashMuted.Render(fitText(r[1], max(w-15, 1))))
+	lines := []string{dashBold.Render("Keyboard shortcuts"), ""}
+	if w < 54 {
+		lines = append(lines, column(groups, w, false)...)
+	} else {
+		colW := min(w/2, 44)
+		left, right := column(groups[:2], colW, true), column(groups[2:], colW, true)
+		for i := range left {
+			row := ""
+			if i < len(right) {
+				row = right[i]
+			}
+			lines = append(lines, fitLine(left[i], colW)+row)
+		}
 	}
-	lines = append(lines, "",
-		dashMuted.Render("Glyphs: ◐ working  ▲ needs you  ◆ in review  ✓ ready (purple when merged)  ○ quiet"))
+	marks := ""
+	for _, t := range []struct {
+		tone  dashTone
+		label string
+	}{{toneAttention, "needs you"}, {toneWorking, "working"}, {toneReview, "in review"}, {toneReady, "ready"}, {toneMerged, "merged"}} {
+		marks += t.tone.style().Render(t.tone.glyph()) + " " + dashMuted.Render(t.label) + "   "
+	}
+	lines = append(lines, "", fitLine(marks, w))
+	if role := dashClean(m.snap.DaemonRole); role != "" {
+		lines = append(lines, "", dashMuted.Render(fitText(role, w)))
+	}
 	return lines
 }
 
@@ -974,78 +964,148 @@ func (m dashModel) renderFooter(width int) string {
 		}
 		return lipgloss.NewStyle().Foreground(color).Render(fitText(m.flash, width))
 	}
-	var hints string
+	return dashKeys(width, m.footerKeys()...)
+}
+
+// footerKeys are the current view's main keys, the most useful first.
+func (m dashModel) footerKeys() [][2]string {
+	back, cancel, newline, next, help := [2]string{"esc", "back"}, [2]string{"esc", "cancel"}, [2]string{"ctrl+j", "newline"}, [2]string{"tab", "next field"}, [2]string{"?", "help"}
+	yes := func(label string) [][2]string {
+		return [][2]string{{"y", label}, {"any other key", "cancel"}}
+	}
 	switch m.mode {
 	case modeSend:
-		hints = "enter send · ctrl+j newline · esc cancel"
+		return [][2]string{{"enter", "send"}, cancel, newline}
 	case modeKill:
-		hints = "y kill · any other key cancels"
+		return yes("kill")
 	case modeSpawn:
-		hints = "tab switch field · enter next / start · ctrl+j newline · esc cancel"
+		if m.spawnField == 0 {
+			return [][2]string{{"enter", "next"}, cancel}
+		}
+		return [][2]string{{"enter", "start"}, cancel, newline, next}
 	case modeHelp:
-		hints = "any key closes help"
+		return [][2]string{{"any key", "close"}}
 	case modeQuit:
-		hints = "enter stop daemon · k keep it running · esc cancel"
+		return nil
 	case modeAddProject:
 		switch {
 		case m.addConfirmInit:
-			hints = "y initialize Git · any other key cancels"
+			return yes("initialize Git and add it")
 		case m.addField == addFieldSource:
-			hints = "←/→ choose · tab next field · esc cancel"
-		default:
-			hints = "tab switch field · enter next / add · esc cancel"
+			return [][2]string{{"←/→", "choose"}, next, cancel}
+		case m.addField == addFieldURL:
+			return [][2]string{{"enter", "next"}, cancel}
 		}
+		return [][2]string{{"enter", "add"}, cancel, next}
 	case modeNewChat:
 		if m.newChatField == chatFieldTarget {
-			hints = "←/→ choose project · tab next field · esc cancel"
-		} else {
-			hints = "tab switch field · enter start chat · ctrl+j newline · esc cancel"
+			return [][2]string{{"←/→", "choose"}, next, cancel}
 		}
+		return [][2]string{{"enter", "start"}, cancel, next, newline}
 	case modeChat:
-		hints = "enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn or wheel scroll · esc back"
+		return [][2]string{{"enter", "send"}, back, newline, {"pgup/pgdn", "scroll"}, {"ctrl+g", "git"}, {"ctrl+o", "orchestrator"}}
 	case modeOrchestrator:
-		hints = "o chat with it · j/k worker · enter open worker · pgup/pgdn scroll · ctrl+o next orchestrator · esc back"
+		return [][2]string{{"o", "chat"}, {"enter", "open worker"}, back, {"ctrl+o", "next orchestrator"}}
 	case modeGit:
-		hints = "j/k move · enter do it · o chat · r refresh · esc back"
 		if m.git.confirm != nil {
-			hints = "y go ahead · any other key cancels"
+			return yes("go ahead")
 		}
+		return [][2]string{{"enter", "do it"}, back, {"o", "chat"}, {"r", "refresh"}}
 	case modeSettings:
 		switch {
 		case m.settings.saving:
-			hints = "Saving…"
+			return [][2]string{{"", "Saving…"}}
 		case m.settings.edit == editPick:
-			hints = "j/k move · enter choose · esc cancel"
+			return [][2]string{{"enter", "choose"}, cancel}
 		case m.settings.edit == editText:
-			hints = "enter save · esc cancel"
+			return [][2]string{{"enter", "save"}, cancel}
 		case m.settings.edit == editLines:
-			hints = "ctrl+s save · enter newline · esc cancel"
+			return [][2]string{{"ctrl+s", "save"}, cancel}
 		case m.settings.edit == editConfirm:
-			hints = "y turn on · any other key cancels"
+			return yes("turn on")
 		case m.settings.nav:
-			hints = "j/k page · enter open · esc close settings"
-		default:
-			hints = "j/k move · enter change · tab pages · [ / ] previous / next page · esc close settings"
+			return [][2]string{{"enter", "open page"}, {"esc", "close"}}
 		}
-	default:
-		switch {
-		case m.focus == paneProjects:
-			enter := "sessions"
-			if m.sidebarSession != "" {
-				enter = "chat"
-			} else if m.projectCursor > 0 && m.prefs.OpenOrchestrator {
-				enter = "chat with orchestrator"
+		return [][2]string{{"enter", "change"}, {"esc", "close"}, {"tab", "pages"}}
+	}
+	switch {
+	case m.focus == paneProjects:
+		enter := "sessions"
+		if m.sidebarSession != "" || m.projectCursor > 0 && m.prefs.OpenOrchestrator {
+			enter = "chat"
+		}
+		return [][2]string{{"enter", enter}, {"space", "workers"}, {"v", "orchestrator"}, {"n", "new worker"}, {"a", "add project"}, {"s", "settings"}, help}
+	case m.detailOpen:
+		return [][2]string{{"enter", "chat"}, back, {"p", "git"}, {"m", "message"}, {"x", "kill"}, help}
+	}
+	other := "board"
+	if m.boardOn() {
+		other = "list"
+	}
+	return [][2]string{{"enter", "open"}, {"o", "chat"}, {"b", other}, {"v", "orchestrator"}, {"p", "git"}, {"n", "new worker"}, {"/", "filter"}, help}
+}
+
+// dashKeys draws keys next to their dimmed labels, leaving out whole entries
+// that do not fit. Help stays.
+func dashKeys(w int, keys ...[2]string) string {
+	keys = slices.Clone(keys)
+	total := func() int {
+		n := 3 * (len(keys) - 1)
+		for _, k := range keys {
+			n += ansi.StringWidth(strings.TrimSpace(k[0] + " " + k[1]))
+		}
+		return n
+	}
+	for len(keys) > 1 && total() > w {
+		at := len(keys) - 1
+		if keys[at][0] == "?" {
+			at--
+		}
+		keys = slices.Delete(keys, at, at+1)
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k[0] == "" {
+			out = append(out, dashMuted.Render(k[1]))
+			continue
+		}
+		out = append(out, k[0]+" "+dashMuted.Render(k[1]))
+	}
+	return strings.Join(out, "   ")
+}
+
+// dashDetailPRs lists a session's pull requests in columns. Only what blocks a
+// pull request is coloured.
+func dashDetailPRs(s dashSession, w int) []string {
+	if len(s.PRList) == 0 {
+		return nil
+	}
+	lines := []string{dashBold.Render("Pull requests")}
+	for _, pr := range s.PRList {
+		row := "  " + fitText(fmt.Sprintf("#%d", pr.Number), 7) + fitText(dashSentence(s.PRStates[pr.Number]), 9)
+		if ci := dashCILabel(pr.CI); ci != "" {
+			style := dashMuted
+			if pr.CI == "failing" {
+				style = lipgloss.NewStyle().Foreground(dashColorFailure)
 			}
-			hints = "j/k move · enter " + enter + " · v overview · space workers · tab sessions · s settings · a add project · n new worker · ? help · q quit"
-		case m.detailOpen:
-			hints = "j/k next session · esc back · enter chat · p git & PR · m message · x kill · ? help · q quit"
-		case m.boardOn():
-			hints = "arrows move · enter details · o chat · v orchestrator · O its chat · p git & PR · b list · / filter · n new worker · s settings · ? help · q quit"
-		default:
-			hints = "j/k move · enter details · b board · v orchestrator · o chat · O orchestrator · p git & PR · c new chat · s settings · / filter · m message · x kill · n new worker · ? help · q quit"
+			row += style.Render(fitText("CI "+strings.ToLower(ci), 13))
+		}
+		if review := dashReviewLabel(pr.Review); review != "" {
+			style := dashMuted
+			if pr.Review == "changes_requested" {
+				style = toneAttention.style()
+			}
+			row += style.Render(fitText(review, 20))
+		}
+		if pr.Threads != nil && *pr.Threads > 0 {
+			row += fmt.Sprintf("%d unresolved", *pr.Threads)
+		}
+		lines = append(lines, fitLine(row, w))
+		if u := dashClean(s.PRURLs[pr.Number]); u != "" {
+			lines = append(lines, "  "+dashMuted.Render(fitText(u, max(w-2, 1))))
 		}
 	}
-	return dashMuted.Render(fitText(hints, width))
+	return append(lines, "")
 }
 
 func dashFieldLabel(text string, active bool) string {
@@ -1074,13 +1134,11 @@ func (m dashModel) renderAddProject(w int) []string {
 			lines = append(lines, dashMuted.Render(fitText(problem, w)))
 		}
 		return append(lines,
-			dashMuted.Render(fitText("Orchestrator runs `git init` there if needed and makes a first commit, then adds the project.", w)),
-			"",
-			"Press y to initialize and add it; any other key cancels.")
+			dashMuted.Render(fitText("This makes a first commit there, then adds the project.", w)))
 	}
 	lines := []string{
 		dashBold.Render(fitText("Add project", w)),
-		dashMuted.Render(fitText("Its orchestrator starts once it is added, as in the desktop app.", w)),
+		dashMuted.Render(fitText("Its orchestrator starts once it is added.", w)),
 		"",
 		dashFieldLabel("Source", m.addField == addFieldSource),
 		dashChoice(m.addSource.label(), m.addField == addFieldSource),
@@ -1098,9 +1156,9 @@ func (m dashModel) renderAddProject(w int) []string {
 }
 
 func (m dashModel) renderNewChat(w int) []string {
-	hint := "Starts a worker with this message, like the desktop's new chat."
+	hint := "Starts a worker with this message."
 	if m.newChatTarget == dashChatStandalone {
-		hint = "A standalone chat runs in its own folder, outside any project."
+		hint = "Runs in its own folder, outside any project."
 	}
 	return append([]string{
 		dashBold.Render(fitText("New chat", w)),

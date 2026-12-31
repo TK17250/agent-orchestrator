@@ -50,18 +50,18 @@ func TestDashChatShowsTranscript(t *testing.T) {
 	}
 	screen := plainScreen(m)
 	for _, want := range []string{
-		"Chat · Pick a queue · Busy",
+		"Pick a queue   Busy",
 		"You",
 		"  Which queue should we use?",
-		"  · Ran: rg queue",
+		"  Ran: rg queue",
 		"claude-code",
 		"  Use SQS.",
 		"      func main() {}",
 		"web-orch",
 		"  Status?",
-		"  · Ran: go test ./... …",
-		"  · Edited: queue.go (failed)",
-		"enter send · ctrl+j newline · ctrl+o orchestrator · ctrl+g git · pgup/pgdn or wheel scroll · esc back",
+		"  Ran: go test ./... …",
+		"  Edited: queue.go (failed)",
+		"enter send   esc back   ctrl+j newline   pgup/pgdn scroll   ctrl+g git   ctrl+o orchestrator",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -143,7 +143,7 @@ func TestDashChatTerminalSessionTypesIntoItsTerminal(t *testing.T) {
 	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: sessionModeTUI}}
 	m := openTestChat(t, backend, "o")
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "Terminal session") || !strings.Contains(screen, "runs in a terminal") {
+	if !strings.Contains(screen, "Terminal") || !strings.Contains(screen, "runs in a terminal") {
 		t.Fatalf("a terminal session should say it has no transcript:\n%s", screen)
 	}
 	m = dashType(t, m, "ls")
@@ -208,14 +208,14 @@ func TestDashChatScrollsBack(t *testing.T) {
 	backend := &fakeDashBackend{snap: dashFixture(), conv: conv}
 	m := openTestChat(t, backend, "o")
 	screen := plainScreen(m)
-	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "[⇈ Top]") {
+	if !strings.Contains(screen, "line 40") || strings.Contains(screen, "line 01") || !strings.Contains(screen, "Top   Up   Down   Bottom") {
 		t.Fatalf("the chat should start at its newest message:\n%s", screen)
 	}
 	for range 20 {
 		m = dashUpdate(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
 	}
 	screen = plainScreen(m)
-	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "lines below") {
+	if !strings.Contains(screen, "line 01") || strings.Contains(screen, "line 40") || !strings.Contains(screen, "Top   Up   Down   Bottom") {
 		t.Fatalf("pgup should scroll back to the start:\n%s", screen)
 	}
 	for range 20 {
@@ -260,7 +260,7 @@ func TestDashChatRepliesNeverMoveAScrolledTranscript(t *testing.T) {
 
 	var x, y int
 	for row, line := range strings.Split(screen, "\n") {
-		if at := strings.Index(line, "[⇊ Bottom]"); at >= 0 {
+		if at := strings.Index(line, "Bottom"); at >= 0 {
 			x, y = ansi.StringWidth(line[:at])+2, row
 		}
 	}

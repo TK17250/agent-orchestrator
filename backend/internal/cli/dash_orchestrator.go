@@ -332,21 +332,16 @@ func (m dashModel) renderOverview(w, h int) []string {
 
 // overviewLines draws the whole view and returns the selected worker's line.
 func (m dashModel) overviewLines(w int) ([]string, int) {
-	accent := lipgloss.NewStyle().Foreground(dashColorMerged)
-	badge := lipgloss.NewStyle().Bold(true).Reverse(true).Foreground(dashColorMerged)
+	accent := dashBold.Foreground(dashColorMerged)
 	attention := lipgloss.NewStyle().Foreground(dashColorNeedsYou)
-	inner := max(w-2, 1)
+	inner := max(w, 1)
 	var lines []string
-	add := func(rows ...string) {
-		for _, r := range rows {
-			lines = append(lines, accent.Render("┃")+" "+r)
-		}
-	}
-	section := func(title string) { add("", accent.Bold(true).Render(fitText(title, inner))) }
+	add := func(rows ...string) { lines = append(lines, rows...) }
+	section := func(title string) { add("", dashBold.Render(fitText(title, inner))) }
 
 	orch, running := m.sessionByID(m.orch.id)
 	if !running {
-		add(badge.Render(" ◈ ORCHESTRATOR "), "", dashMuted.Render("This orchestrator is no longer running. Press esc to go back."))
+		add(accent.Render("Orchestrator"), "", dashMuted.Render("It is no longer running."))
 		return lines, 0
 	}
 	info := m.orch.info
@@ -356,23 +351,22 @@ func (m dashModel) overviewLines(w int) ([]string, int) {
 	workers := m.orchestratorWorkers(orch)
 	at := m.overviewWorker(workers)
 
-	head := badge.Render(" ◈ ORCHESTRATOR ") + " " + dashBold.Render(m.chatTargetLabel(orch.ProjectID))
+	head := accent.Render(m.chatTargetLabel(orch.ProjectID) + " orchestrator")
 	if name := dashClean(orch.DisplayName); name != "" {
-		head += dashMuted.Render(" · " + name)
+		head += dashMuted.Render("   " + name)
 	}
 	add(fitLine(head, inner))
 	tone := dashIndicator(orch)
-	now := dashStatusText(orch)
+	now, seen := dashStatusText(orch), ""
 	switch {
 	case len(info.Asks) > 0:
 		tone, now = toneAttention, "Waiting for your answer"
 	case tone == toneWorking && info.Doing != "":
 		now = info.Doing
 	case tone != toneWorking && !orch.Activity.LastActivityAt.IsZero():
-		now += " · last active " + sessionAge(m.now(), orch.Activity.LastActivityAt)
+		seen = "   " + sessionAge(m.now(), orch.Activity.LastActivityAt)
 	}
-	add(tone.style().Render(fitText(tone.glyph()+" "+now, inner)))
-	add(lipgloss.NewStyle().Bold(true).Reverse(true).Render(" o  Chat with this orchestrator ") + dashMuted.Render("  "+dashClean(orch.Harness)))
+	add(fitLine(tone.style().Render(strings.TrimSpace(tone.glyph()+" "+now))+dashMuted.Render(seen), inner))
 
 	if m.orch.err != nil {
 		add("", lipgloss.NewStyle().Foreground(dashColorFailure).Render(fitText("Could not read it: "+dashClean(m.orch.err.Error()), inner)))
@@ -381,39 +375,46 @@ func (m dashModel) overviewLines(w int) ([]string, int) {
 		section("Waiting on you")
 		add(attention.Render(fitText("  "+cmp.Or(dashClassifyWorker(orch).reason, now), inner)))
 		if orch.Mode == sessionModeTUI {
-			add(dashMuted.Render(fitText("  It runs in a terminal. Read and answer it in the desktop app.", inner)))
+			add(dashMuted.Render(fitText("  Answer in the desktop app.", inner)))
 		}
 	}
 	if len(info.Asks) > 0 {
-		section(fmt.Sprintf("Waiting on you  %d", len(info.Asks)))
+		section("Waiting on you")
 		for _, ask := range info.Asks {
 			for _, line := range dashWrapBlock(ask, inner, "  ") {
 				add(attention.Render(line))
 			}
 		}
-		add(dashMuted.Render(fitText("  Answer in the desktop app, or run: ao session answer "+orch.ID, inner)))
+		for _, line := range dashWrapBlock("Answer in the desktop app or with: ao session answer "+orch.ID, inner, "  ") {
+			add(dashMuted.Render(line))
+		}
 	}
 
 	counts := map[string]int{}
 	for _, worker := range workers {
 		counts[worker.group]++
 	}
-	section(fmt.Sprintf("Workers  %d", len(workers)))
+	section("Workers")
 	if len(workers) == 0 {
-		add(dashMuted.Render("  No workers yet. Ask it for something and it starts them."))
+		add(dashMuted.Render("  None yet. Ask it for something and it starts them."))
 	}
-	selLine, group := 0, ""
+	selLine, group, label := 0, "", ""
+	beside := inner >= 74
 	for i, worker := range workers {
 		if worker.group != group {
 			group = worker.group
-			style := dashMuted
-			if group == "Needs you" {
-				style = attention
+			label = fmt.Sprintf("%s %d", group, counts[group])
+			if !beside {
+				add(dashMuted.Render("  " + label))
 			}
-			add(style.Render(fmt.Sprintf("  %s %d", group, counts[group])))
 		}
 		if i == at {
 			selLine = len(lines)
+		}
+		if beside {
+			add(dashMuted.Render("  "+fitText(label, dashGroupWidth)) + m.renderOverviewWorker(worker, i == at, inner-dashGroupWidth-2))
+			label = ""
+			continue
 		}
 		add(m.renderOverviewWorker(worker, i == at, inner))
 	}
@@ -435,7 +436,7 @@ func (m dashModel) overviewLines(w int) ([]string, int) {
 		section("Its last message")
 		reply := dashWrapBlock(info.Reply, inner, "  ")
 		if len(reply) > dashOverviewReply {
-			reply = append(reply[:dashOverviewReply], dashMuted.Render("  … press o to read it all"))
+			reply = append(reply[:dashOverviewReply], dashMuted.Render("  …"))
 		}
 		add(reply...)
 	}
@@ -448,12 +449,13 @@ func (m dashModel) overviewLines(w int) ([]string, int) {
 	return lines, selLine
 }
 
+// dashGroupWidth holds a worker group's label beside its workers.
+const dashGroupWidth = 18
+
 func dashReportStyle(state string) lipgloss.Style {
 	switch state {
 	case "blocked", "needs_input", "stuck":
 		return lipgloss.NewStyle().Foreground(dashColorNeedsYou)
-	case "done":
-		return lipgloss.NewStyle().Foreground(dashColorReady)
 	}
 	return dashMuted
 }
@@ -469,14 +471,14 @@ func (m dashModel) renderOverviewWorker(worker dashWorker, selected bool, w int)
 		base, cursor = dashBold.Background(dashColorSelected), "›"
 	}
 	pr, _, _ := dashPRCells(s)
-	if pr == "-" {
-		pr = ""
-	}
 	age := strings.TrimSuffix(dashAge(m, s), " ago")
 	status := cmp.Or(worker.reason, dashStatusText(s))
+	if strings.EqualFold(status, worker.group) {
+		status = ""
+	}
 	statusW := clampInt(w/3, 8, 24)
 	titleW := max(w-statusW-20, 6)
 	return base.Render("  "+cursor+" ") + tone.style().Inherit(base).Render(tone.glyph()) +
-		base.Render(" "+fitText(dashSessionTitle(s), titleW)+" ") + tone.style().Inherit(base).Render(fitText(status, statusW)) +
-		base.Render(" "+fitText(pr, 7)+fitText(age, 5))
+		base.Render(" "+fitText(dashSessionTitle(s), titleW)+" ") + tone.style().Inherit(base).Bold(false).Render(fitText(status, statusW)) +
+		base.Bold(false).Foreground(dashColorMuted).Render(" "+fitText(pr, 7)+fitText(age, 5))
 }

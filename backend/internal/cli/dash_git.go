@@ -881,7 +881,7 @@ func (g dashGitState) pushNote() (string, bool) {
 	case b.RemoteBranch == "":
 		return "not pushed", true
 	case ahead > 0 && b.Unpushed > 0:
-		return fmt.Sprintf("%d to push · %d new on remote", b.Unpushed, ahead), true
+		return fmt.Sprintf("%d to push, %d new on remote", b.Unpushed, ahead), true
 	case ahead > 0:
 		return fmt.Sprintf("%d new on remote", ahead), true
 	case b.Unpushed > 0:
@@ -899,11 +899,11 @@ func (m dashModel) renderGit(w, h int) []string {
 		}
 	}
 	failure := lipgloss.NewStyle().Foreground(dashColorFailure)
-	lines := []string{dashBold.Render(fitText("Git · "+dashClean(title), w)), ""}
+	lines := []string{dashBold.Render(fitText(dashClean(title), w)), ""}
 	if c := m.git.confirm; c != nil {
 		lines = append(lines, dashBold.Render(fitText(c.label+"?", w)), "")
 		lines = append(lines, dashWrapBlock(c.confirm, w, "")...)
-		return append(lines, "", "Press y to go ahead, any other key to cancel.")
+		return lines
 	}
 	if m.git.err != nil {
 		return append(lines, dashErrorBlock("Could not read the branch: "+m.git.err.Error(), w)...)
@@ -933,15 +933,16 @@ func (m dashModel) renderGit(w, h int) []string {
 		}
 	}
 	for _, pr := range g.PRs {
-		lines = append(lines, "", dashBold.Render(fitText(fmt.Sprintf("PR #%d  %s", pr.Number, dashClean(pr.Title)), w)))
+		lines = append(lines, "", dashBold.Render(fitText(fmt.Sprintf("#%d  %s", pr.Number, dashClean(pr.Title)), w)))
 		facts := []string{dashSentence(pr.State)}
 		if pr.open() {
-			facts = append(facts, "CI "+pr.CI.State, "review "+strings.ReplaceAll(pr.Review.Decision, "_", " "))
+			facts = append(facts, "CI "+dashClean(pr.CI.State), dashReviewLabel(pr.Review.Decision))
 			if pr.Mergeability.State != "unknown" {
-				facts = append(facts, pr.Mergeability.State)
+				facts = append(facts, dashSentence(pr.Mergeability.State))
 			}
 		}
-		lines = append(lines, dashMuted.Render(fitText(dashClean(strings.Join(facts, " · ")+" · "+pr.URL), w)))
+		facts = slices.DeleteFunc(facts, func(f string) bool { return f == "" })
+		lines = append(lines, dashMuted.Render(fitText(strings.Join(facts, "   "), w)), dashMuted.Render(fitText(dashClean(pr.URL), w)))
 		for i, a := range actions {
 			if a.pr.URL != "" && a.pr.URL == pr.URL {
 				row(i, a)
@@ -967,7 +968,7 @@ func (m dashModel) renderGitBranch(w int) []string {
 	warn := lipgloss.NewStyle().Foreground(dashColorNeedsYou)
 	name := cmp.Or(g.Name, "No branch yet")
 	if base := g.Base; base != "" {
-		name += " → " + base
+		name += " into " + base
 	}
 	lines := []string{dashMuted.Render(fitText(dashClean(name), w))}
 	if n := len(g.Uncommitted); n > 0 {
@@ -986,7 +987,7 @@ func (m dashModel) renderGitBranch(w int) []string {
 	if b := g.Branch; b != nil && b.Commits > 0 {
 		note, attention := g.pushNote()
 		if b.Conflicts && b.Base != "" {
-			note, attention = "conflicts with "+b.Base+" · "+note, true
+			note, attention = note+", conflicts with "+b.Base, true
 		}
 		style := dashMuted
 		if attention {

@@ -483,7 +483,7 @@ func (b httpDashBackend) projectSettings(ctx context.Context, id string) ([]dash
 		{id: "name", section: general, label: "Project name", kind: settingText, value: dashClean(res.Project.Name),
 			save: func(ctx context.Context, value string) error { return b.renameProject(ctx, id, value) }},
 		{id: "path", section: general, label: "Project folder", kind: settingInfo, value: dashClean(res.Project.Path)},
-		{id: "repo", section: general, label: "Repository", kind: settingInfo, value: emptyDash(dashClean(res.Project.Repo))},
+		{id: "repo", section: general, label: "Repository", kind: settingInfo, value: dashClean(res.Project.Repo)},
 		text("defaultBranch", general, "Default branch", "New worktrees start from this branch. Empty or auto follows the repository.", cfg.DefaultBranch,
 			func(c *projectConfig, v string) { c.DefaultBranch = v }),
 		text("sessionPrefix", general, "Session prefix", "Overrides the prefix of new session ids.", cfg.SessionPrefix,

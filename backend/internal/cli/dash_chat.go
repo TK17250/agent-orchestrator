@@ -577,12 +577,15 @@ func (m dashModel) wrappedTranscript(w int) []string {
 		lines = append(lines, dashMuted.Render("Earlier messages are not shown."), "")
 	}
 	starts := make([]int, 0, len(m.chat.Entries))
-	for _, e := range m.chat.Entries {
+	for i, e := range m.chat.Entries {
+		if i > 0 && e.Kind != "activity" && m.chat.Entries[i-1].Kind == "activity" {
+			lines = append(lines, "")
+		}
 		starts = append(starts, len(lines))
 		switch e.Kind {
 		case "message":
 			if e.Continuation {
-				lines = append(lines, dashMuted.Render("· Continue"), "")
+				lines = append(lines, dashMuted.Render("Continue"), "")
 				continue
 			}
 			label := dashBold.Render(dashClean(agent))
@@ -601,7 +604,7 @@ func (m dashModel) wrappedTranscript(w int) []string {
 			lines = append(lines, "")
 		case "activity":
 			text, style := dashActivityLine(e)
-			lines = append(lines, style.Render(fitText("  · "+text, w)))
+			lines = append(lines, style.Render(fitText("  "+text, w)))
 		case dashEntryError:
 			lines = append(lines, dashErrorBlock("The agent stopped: "+e.Text, w)...)
 			lines = append(lines, "")
@@ -629,8 +632,8 @@ func (m dashModel) renderChatBody(w int) []string {
 		body = append(body, dashMuted.Render("Loading chat…"))
 	case m.chat.Mode == sessionModeTUI:
 		body = append(body,
-			dashMuted.Render(fitText("This session runs in a terminal, so Orchestrator keeps no live chat for it.", w)),
-			dashMuted.Render(fitText("These are its recent turns. Messages you send are typed into its terminal, like `ao send`.", w)),
+			dashMuted.Render(fitText("This session runs in a terminal. These are its recent turns.", w)),
+			dashMuted.Render(fitText("Messages you send are typed into it.", w)),
 			"")
 		body = append(body, m.renderChatTranscript(w)...)
 	default:
@@ -662,13 +665,13 @@ func (m dashModel) renderChat(w int) []string {
 	state := ""
 	switch {
 	case m.chat.Mode == sessionModeTUI:
-		state = "Terminal session"
+		state = "Terminal"
 	case m.chat.Controller != "":
 		state = dashSentence(m.chat.Controller)
 	}
-	head := dashBold.Render("Chat · ") + dashBold.Render(dashClean(title))
+	head := dashBold.Render(dashClean(title))
 	if state != "" {
-		head += dashMuted.Render(" · " + state)
+		head += dashMuted.Render("   " + state)
 	}
 	lines := make([]string, 0, m.mainHeight())
 	lines = append(lines, fitLine(head, w), "")
@@ -681,6 +684,7 @@ func (m dashModel) renderChat(w int) []string {
 		visible = append(visible, "")
 	}
 	lines = append(lines, visible...)
+	lines = append(lines, "")
 	bar := ""
 	for _, part := range m.chatBar(body, w) {
 		bar += part.style.Render(part.text)

@@ -15,7 +15,10 @@ import (
 // dashLanes are the desktop board's lanes, in its order.
 var dashLanes = []string{"building", "validating", "needs_review", "ready"}
 
-const dashLaneMinWidth = 22
+const (
+	dashLaneMinWidth = 22
+	dashLaneGap      = 2
+)
 
 func dashIsBot(s dashSession) bool {
 	return s.Kind == "bot" || s.BotID != "" || s.BotWorker
@@ -165,7 +168,7 @@ func dashPRMix(s dashSession) (lead, detail string) {
 	if merged > 0 {
 		rest = append(rest, fmt.Sprintf("%d merged", merged))
 	}
-	return lead, strings.Join(rest, " · ")
+	return lead, strings.Join(rest, ", ")
 }
 
 func dashCardStatus(s dashSession) (text, detail string, style lipgloss.Style) {
@@ -188,9 +191,6 @@ func dashCardStatus(s dashSession) (text, detail string, style lipgloss.Style) {
 		style = lipgloss.NewStyle().Foreground(dashColorReady)
 	default:
 		style = dashLaneColor(dashLane(s))
-	}
-	if slices.Contains([]string{"Working", "Fixing CI failures", "Addressing comments", "Reviewing", "Retrying review"}, s.DisplayStatus) {
-		text = toneWorking.glyph() + " " + text
 	}
 	return text, detail, style
 }
@@ -298,35 +298,31 @@ func (m dashModel) moveBoard(keyName string) (tea.Model, bool) {
 func (m dashModel) renderBoard(w, h int) []string {
 	var lines []string
 	if q := strings.TrimSpace(m.filter.Value()); q != "" && m.mode != modeFilter {
-		lines = append(lines, dashMuted.Render(fitText(fmt.Sprintf("Filtered by “%s” · esc clears", dashClean(q)), w)))
+		lines = append(lines, dashFilterNote(q, w))
 	}
 	if projects := m.projects(); m.projectCursor > 0 && m.projectCursor <= len(projects) {
 		if orch, ok := m.projectOrchestrator(projects[m.projectCursor-1].ID); ok {
 			tone := dashIndicator(orch)
-			lines = append(lines, tone.style().Render(tone.glyph())+dashBold.Render(" Orchestrator ")+
-				dashMuted.Render(fitText(dashStatusText(orch)+" · v overview · O chat", max(w-15, 0))))
+			lines = append(lines, "Orchestrator   "+tone.style().Render(fitText(dashStatusText(orch), max(w-15, 0))))
 		}
 	}
 	lanes := m.boardLanes()
 	selLane, selCard := m.boardPlace(lanes)
-	shown := clampInt((w+1)/(dashLaneMinWidth+1), 1, len(lanes))
+	shown := clampInt((w+dashLaneGap)/(dashLaneMinWidth+dashLaneGap), 1, len(lanes))
 	first := max(selLane-shown+1, 0)
 	if shown < len(lanes) {
-		names := make([]string, len(lanes))
+		var hidden []string
 		for i, id := range dashLanes {
-			names[i] = fmt.Sprintf("%s %d", dashLaneLabel(id), len(lanes[i]))
-			if i >= first && i < first+shown {
-				names[i] = dashBold.Render(names[i])
-			} else {
-				names[i] = dashMuted.Render(names[i])
+			if i < first || i >= first+shown {
+				hidden = append(hidden, fmt.Sprintf("%s %d", dashLaneLabel(id), len(lanes[i])))
 			}
 		}
-		lines = append(lines, fitLine(strings.Join(names, dashMuted.Render(" · ")), w))
+		lines = append(lines, dashMuted.Render(fitText("  "+strings.Join(hidden, "   "), w)))
 	}
 	if len(lines) > 0 {
 		lines = append(lines, "")
 	}
-	laneW := (w - shown + 1) / shown
+	laneW := (w - dashLaneGap*(shown-1)) / shown
 	bodyH := max(h-len(lines), 3)
 	columns := make([][]string, 0, shown)
 	for i := first; i < first+shown; i++ {
@@ -344,18 +340,16 @@ func (m dashModel) renderBoard(w, h int) []string {
 			}
 			cells[i] = fitLine(cells[i], laneW)
 		}
-		lines = append(lines, strings.Join(cells, dashMuted.Render("│")))
+		lines = append(lines, strings.Join(cells, strings.Repeat(" ", dashLaneGap)))
 	}
 	return lines
 }
 
 func (m dashModel) renderLane(lane string, cards []dashSession, selected, w, h int) []string {
-	color := dashLaneColor(lane)
-	count := fmt.Sprint(len(cards))
 	lines := make([]string, 0, h)
 	lines = append(lines,
-		color.Render("● "+fitText(dashLaneLabel(lane), w-3-len(count)))+dashMuted.Render(count),
-		dashMuted.Render(strings.Repeat("─", w)))
+		"  "+dashBold.Render(dashLaneLabel(lane))+"  "+dashMuted.Render(fmt.Sprint(len(cards))),
+		"")
 	h -= len(lines)
 	body := make([]string, 0, 6*len(cards))
 	ends := make([]int, len(cards))
@@ -374,7 +368,7 @@ func (m dashModel) renderLane(lane string, cards []dashSession, selected, w, h i
 	end := min(start+h, len(body))
 	visible := slices.Clone(body[start:end])
 	if hidden := len(cards) - countUpTo(ends, end); hidden > 0 && len(visible) > 0 {
-		visible[len(visible)-1] = dashMuted.Render(fmt.Sprintf("↓ %d more", hidden))
+		visible[len(visible)-1] = dashMuted.Render(fmt.Sprintf("  %d more", hidden))
 	}
 	return append(lines, visible...)
 }
@@ -392,10 +386,6 @@ func countUpTo(ends []int, end int) int {
 
 func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 	status, detail, statusStyle := dashCardStatus(s)
-	bar, barStyle := "│", dashMuted
-	if dashCardNeedsAttention(s) {
-		bar, barStyle = "┃", lipgloss.NewStyle().Foreground(dashColorNeedsYou)
-	}
 	highlight := selected && m.focus == paneSessions && m.mode == modeBrowse
 	paint := func(text string, st lipgloss.Style) string {
 		if highlight {
@@ -403,20 +393,28 @@ func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 		}
 		return st.Render(text)
 	}
+	bar, titleStyle := " ", dashPlain
 	if selected {
-		bar, barStyle = "›", dashBold
+		bar, titleStyle = "›", dashBold
 	}
 	inner := max(w-2, 1)
 	var lines []string
 	row := func(content string) {
-		lines = append(lines, paint(bar+" ", barStyle)+content)
+		lines = append(lines, paint(bar+" ", titleStyle)+content)
+		bar = " "
 	}
 	title := strings.Split(ansi.Wrap(dashSessionTitle(s), inner, ""), "\n")
 	if len(title) > 2 {
 		title = []string{title[0], strings.Join(title[1:], " ")}
 	}
 	for _, part := range title {
-		row(paint(fitText(part, inner), dashBold))
+		row(paint(fitText(part, inner), titleStyle))
+	}
+	age := strings.TrimSuffix(sessionAge(m.now(), s.UpdatedAt), " ago")
+	statusW := max(inner-ansi.StringWidth(age)-1, 1)
+	row(paint(fitText(status, statusW), statusStyle) + paint(" "+age, dashMuted))
+	if detail != "" {
+		row(paint(fitText(detail, inner), dashMuted))
 	}
 	facts := []string{}
 	if s.Harness != "" {
@@ -429,20 +427,11 @@ func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 		facts = append(facts, dashClean(s.IssueID))
 	}
 	if len(facts) > 0 {
-		row(paint(fitText(strings.Join(facts, " · "), inner), dashMuted))
+		row(paint(fitText(strings.Join(facts, "  "), inner), dashMuted))
 	}
 	if prs := dashCardPRs(s); prs != "" {
-		row(paint(fitText(prs, inner), dashPlain))
+		row(paint(fitText(prs, inner), dashMuted))
 	}
-	age := strings.TrimSuffix(sessionAge(m.now(), s.UpdatedAt), " ago")
-	statusW := max(inner-ansi.StringWidth(age)-1, 1)
-	lead := ansi.Truncate(status, statusW, "…")
-	rest := statusW - ansi.StringWidth(lead)
-	tail := ""
-	if detail != "" {
-		tail = " · " + detail
-	}
-	row(paint(lead, statusStyle) + paint(fitText(tail, rest), dashMuted) + paint(" "+age, dashMuted))
 	return lines
 }
 
@@ -471,5 +460,5 @@ func dashCardPRs(s dashSession) string {
 			out = append(out, dashSentence(state)+" "+strings.Join(numbers, " "))
 		}
 	}
-	return strings.Join(out, " · ")
+	return strings.Join(out, "  ")
 }

@@ -13,6 +13,8 @@ const (
 	dashWheelLines = 3
 	// dashChatHead is the lines above the transcript: the title and a blank.
 	dashChatHead = 2
+	// dashChatBarLines is a blank and the scroll buttons.
+	dashChatBarLines = 2
 )
 
 // dashChatAnchor holds a scrolled transcript in place by the entry at its top,
@@ -45,7 +47,7 @@ func absInt(n int) int { return max(n, -n) }
 
 // chatViewHeight is the number of transcript lines the chat view shows.
 func (m dashModel) chatViewHeight() int {
-	return max(m.mainHeight()-dashChatHead-1-dashChatComposeHeight, 1)
+	return max(m.mainHeight()-dashChatHead-dashChatBarLines-dashChatComposeHeight, 1)
 }
 
 // chatTranscriptAt is where the transcript starts in the chat's body.
@@ -157,40 +159,30 @@ func (m dashModel) chatBar(body []string, w int) []dashBarPart {
 	start, viewH := m.chatStart(body), m.chatViewHeight()
 	above, below := start, max(len(body)-start-viewH, 0)
 	if above == 0 && below == 0 {
-		return []dashBarPart{{text: strings.Repeat("─", max(w, 1)), style: dashMuted}}
+		return nil
 	}
 	half := max(viewH/2, 1)
 	button := func(text string, lines, room int) dashBarPart {
-		style := dashBold
+		style := dashPlain
 		if room == 0 {
 			style = dashMuted
 		}
 		return dashBarPart{text: text, style: style, lines: lines}
 	}
-	gap := dashBarPart{text: " ", style: dashMuted}
-	labels := []string{"[⇈ Top]", "[↑ Up]", "[↓ Down]", "[⇊ Bottom]"}
-	if w < 48 {
-		labels = []string{"[⇈]", "[↑]", "[↓]", "[⇊]"}
+	gap := dashBarPart{text: "   ", style: dashPlain}
+	note := dashBarPart{text: "  ", style: lipgloss.NewStyle().Foreground(dashColorWorking), lines: dashScrollAll}
+	if n := m.chatUnseen(); n > 0 && below > 0 {
+		note.text += fmt.Sprintf("%d new message%s", n, pluralS(n))
 	}
-	parts := []dashBarPart{
-		{text: "─ ", style: dashMuted},
-		button(labels[0], -dashScrollAll, above), gap, button(labels[1], -half, above), gap,
-		button(labels[2], half, below), gap, button(labels[3], dashScrollAll, below), gap,
+	buttons := []dashBarPart{
+		button("Top", -dashScrollAll, above), gap, button("Up", -half, above), gap,
+		button("Down", half, below), gap, button("Bottom", dashScrollAll, below),
 	}
-	if below > 0 {
-		note := fmt.Sprintf("%d line%s below", below, pluralS(below))
-		style := dashMuted
-		if n := m.chatUnseen(); n > 0 {
-			note = fmt.Sprintf("%d new message%s", n, pluralS(n))
-			style = lipgloss.NewStyle().Bold(true).Foreground(dashColorWorking)
-		}
-		parts = append(parts, dashBarPart{text: note, style: style, lines: dashScrollAll}, gap)
+	used := ansi.StringWidth(note.text)
+	for _, b := range buttons {
+		used += ansi.StringWidth(b.text)
 	}
-	used := 0
-	for _, p := range parts {
-		used += ansi.StringWidth(p.text)
-	}
-	return append(parts, dashBarPart{text: strings.Repeat("─", max(w-used, 0)), style: dashMuted})
+	return append([]dashBarPart{note, {text: strings.Repeat(" ", max(w-used, 2)), style: dashPlain}}, buttons...)
 }
 
 // chatUnseen counts the messages that arrived while scrolled up.
@@ -212,7 +204,7 @@ func (m dashModel) handleClick(msg tea.MouseClickMsg) dashModel {
 		return m
 	}
 	// The header and its rule are above the body.
-	barY := 2 + len(m.renderNotice()) + dashChatHead + m.chatViewHeight()
+	barY := 2 + len(m.renderNotice()) + dashChatHead + m.chatViewHeight() + dashChatBarLines - 1
 	x := msg.X
 	if sw := m.sidebarWidth(); sw > 0 {
 		x -= sw + 3

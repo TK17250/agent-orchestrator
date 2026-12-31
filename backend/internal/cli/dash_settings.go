@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -153,7 +154,7 @@ func (m dashModel) applySettings(msg dashSettingsMsg) (tea.Model, tea.Cmd) {
 		m.settings.wantID = ""
 		for _, row := range m.settingsRows() {
 			if row.id == id && row.value != m.settings.wantValue {
-				m.setFlash(row.label+" was saved, but its current value is "+dashSettingValue(row), true)
+				m.setFlash(row.label+" was saved, but its current value is "+cmp.Or(dashSettingValue(row), "empty"), true)
 			}
 		}
 	}
@@ -164,21 +165,21 @@ func (m dashModel) applySettings(msg dashSettingsMsg) (tea.Model, tea.Cmd) {
 func (m dashModel) localSettings() []dashSetting {
 	return []dashSetting{
 		{id: dashSettingTheme, section: "Appearance", label: "Color theme", kind: settingChoice, value: m.prefs.Theme, options: dashThemeOptions(),
-			hint: "The desktop app's themes. This dashboard keeps its own choice."},
+			hint: "For this dashboard only."},
 		{id: dashSettingAppearance, section: "Appearance", label: "Theme", kind: settingChoice, value: m.prefs.Appearance,
 			options: []dashOption{{dashAppearanceSystem, "System"}, {dashAppearanceLight, "Light"}, {dashAppearanceDark, "Dark"}},
-			hint:    "System follows your terminal's background. The Terminal color theme always does."},
+			hint:    "System follows your terminal's background."},
 		{id: dashSettingOpenOrchestrator, section: "Navigation", label: "Open orchestrator with enter", kind: settingToggle, value: dashOnOff(m.prefs.OpenOrchestrator),
 			hint: "Enter on a project opens its orchestrator's chat instead of its sessions."},
 		{id: dashSettingBoard, section: "Navigation", label: "Show sessions as a board", kind: settingToggle, value: dashOnOff(m.prefs.Board),
-			hint: "The desktop app's board instead of the list. b switches too."},
+			hint: "b switches too."},
 		{id: dashSettingChatMouse, section: "Navigation", label: "Mouse in chat", kind: settingToggle, value: dashOnOff(m.prefs.ChatMouse),
-			hint: "Scroll with the wheel or trackpad and click the scroll buttons. Off leaves the mouse to your terminal, for selecting text."},
+			hint: "Scroll with the wheel and click the scroll buttons. Turn off to select text."},
 		{id: dashSettingSaveResources, section: "Resources", label: "Save resources", kind: settingChoice, value: m.prefs.SaveResources,
 			options: []dashOption{{dashSaveWhileWorking, "While agents work"}, {dashSaveAlways, "Always"}, {dashSaveNever, "Never"}},
-			hint:    "Refreshes this dashboard less often, and rarely while its terminal is in the background, so agents get the CPU."},
+			hint:    "Refreshes less often, so agents get the CPU."},
 		{id: dashSettingSleepIdleChats, section: "Resources", label: "Sleep idle chat agents", kind: settingToggle, value: dashOnOff(m.prefs.SleepIdleChats),
-			hint: "Stops the agent process of a worker chat that sits idle, to free memory. It starts again with your next message."},
+			hint: "Stops idle worker chats to free memory. They start again with your next message."},
 	}
 }
 
@@ -187,7 +188,7 @@ func dashMoreSettings() []dashSetting {
 		return dashSetting{id: label, section: "In the terminal", label: label, kind: settingInfo, value: command, hint: "Run it in a shell."}
 	}
 	desktop := func(label, hint string) dashSetting {
-		return dashSetting{id: label, section: "Only in the desktop app", label: label, kind: settingInfo, value: "Desktop app", hint: hint}
+		return dashSetting{id: label, section: "Only in the desktop app", label: label, kind: settingInfo, hint: hint}
 	}
 	return []dashSetting{
 		command("Connectors", "ao connector"),
@@ -513,7 +514,7 @@ func dashSettingValue(row dashSetting) string {
 			}
 		}
 	}
-	return emptyDash(dashClean(row.value))
+	return dashClean(row.value)
 }
 
 func (m dashModel) renderSettingsNav(w, h int) []string {
@@ -539,7 +540,10 @@ func (m dashModel) renderSettingsNav(w, h int) []string {
 func (m dashModel) renderSettings(w, h int) []string {
 	pages := m.settingsPages()
 	title := pages[m.settingsPageIndex()].label
-	head := []string{dashBold.Render(fitText("Settings · "+title, w)), ""}
+	if m.sidebarWidth() == 0 {
+		title = "Settings   " + title
+	}
+	head := []string{dashBold.Render(fitText(title, w)), ""}
 	row, ok := m.currentSetting()
 	switch {
 	case m.settings.edit == editPick && ok:
@@ -556,7 +560,7 @@ func (m dashModel) renderSettings(w, h int) []string {
 		return append(out, dashHint(row.hint, w)...)
 	case m.settings.edit == editConfirm && ok:
 		out := slices.Concat(head, []string{dashBold.Render(fitText("Turn on "+row.label+"?", w)), ""}, dashWrapBlock(row.confirm, w, ""))
-		return append(out, "", "Press y to turn it on, any other key to cancel.")
+		return out
 	}
 
 	valueW := clampInt(w/3, 12, 40)
@@ -576,9 +580,7 @@ func (m dashModel) renderSettings(w, h int) []string {
 		switch {
 		case s.kind == settingInfo:
 			valueStyle = dashMuted
-		case s.kind == settingToggle && s.value == dashOn:
-			valueStyle = lipgloss.NewStyle().Foreground(dashColorReady)
-		case s.kind == settingToggle:
+		case s.kind == settingToggle && s.value != dashOn:
 			valueStyle = dashMuted
 		}
 		if i == m.settings.cursor && !m.settings.nav {
@@ -627,7 +629,7 @@ func (m dashModel) renderSettingPicker(row dashSetting, w, h int) []string {
 	for i, o := range row.options {
 		cursor, style, mark := " ", dashPlain, " "
 		if o.value == row.value {
-			mark = "•"
+			mark = "✓"
 		}
 		if i == m.settings.pick {
 			cursor = "›"

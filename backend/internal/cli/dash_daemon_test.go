@@ -492,12 +492,12 @@ func TestDashQuitConfirmationFlow(t *testing.T) {
 	screen := plainScreen(m)
 	for _, w := range []string{
 		"Stop the Orchestrator daemon?",
-		"ao dash started this daemon, and 3 sessions are mid-turn:",
+		"This dashboard started it, and 3 sessions are mid-turn.",
 		"1 Chat session would be interrupted: the agent stops with the daemon.",
 		"2 keep running, but AO stops tracking them until the daemon starts again.",
 		"enter  Stop the daemon",
-		"k      Keep it running in the background",
-		"enter stop daemon · k keep it running · esc cancel",
+		"k      Keep it running",
+		"esc    Stay in the dashboard",
 	} {
 		if !strings.Contains(screen, w) {
 			t.Fatalf("confirmation missing %q:\n%s", w, screen)
@@ -550,12 +550,12 @@ func TestDashSignalQuitsWithoutAsking(t *testing.T) {
 	}
 }
 
-func TestDashHeaderShowsDaemonRole(t *testing.T) {
+func TestDashHelpShowsDaemonRole(t *testing.T) {
 	snap := dashFixture()
 	snap.DaemonRole = "Daemon: started by dash"
-	m := newTestDashModel(t, &fakeDashBackend{snap: snap}, 150, 20)
-	if header := strings.Split(plainScreen(m), "\n")[0]; !strings.Contains(header, "Daemon: started by dash · ○ Polling") {
-		t.Fatalf("header = %q", header)
+	m := newTestDashModel(t, &fakeDashBackend{snap: snap}, 150, 30)
+	if screen := plainScreen(dashUpdate(t, m, dashKey("?"))); !strings.Contains(screen, "Daemon: started by dash") {
+		t.Fatalf("help does not say who runs the daemon:\n%s", screen)
 	}
 }
 

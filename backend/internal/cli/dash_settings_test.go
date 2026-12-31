@@ -43,7 +43,7 @@ func TestDashSidebarTogglesWorkersAndChatsWithOrchestrator(t *testing.T) {
 	if m.chat.SessionID != "web-orch" || m.chatCompose.Value() != "" {
 		t.Fatalf("ctrl+o should open the worker's orchestrator with an empty composer, got %q", m.chat.SessionID)
 	}
-	if !strings.Contains(plainScreen(m), "Chat · Web app orchestrator") {
+	if !strings.Contains(plainScreen(m), "Web app orchestrator") {
 		t.Fatalf("orchestrator chat title missing:\n%s", plainScreen(m))
 	}
 	m, _ = m.openChat("web-3")

@@ -27,26 +27,27 @@ project or standalone, chat with any session, and change settings.
 ## Layout
 
 ```
-Agent Orchestrator · All projects               5 sessions · 1 working · 2 need you   ● Live
-──────────────────────────────────────────────────────────────────────────────────────────────
-Projects                 │    Session            Kind         Agent       Status          …
-› All projects         5 │ API  2
-  ▸ API                2 │ ›▲ Pick a queue       Worker       claude-code Needs input     …
-  ▾ Web app            3 │  ▲ Migrate schema     Worker       codex       CI failing      …
-    ◐ Fix login redirect │
-    ◆ Add rate limiter   │ Web app  3
-                         │  ○ web-orch           Orchestrator claude-code Idle            …
-                         │  ◐ Fix login redirect Worker       codex       Working         …
-                         │  ◆ Add rate limiter   Worker       claude-code Awaiting review …
-──────────────────────────────────────────────────────────────────────────────────────────────
-j/k move · enter details · o chat · O orchestrator · c new chat · s settings · / filter · …
+All projects                                                      2 need you   1 working
+
+Projects                      Session             Agent        Status           …
+› All projects         5
+  ▸ API                2   API  2
+  ▾ Web app            3   ›▲ Pick a queue        claude-code  Needs input      …
+    ◐ Fix login redirect    ▲ Migrate schema      codex        CI failing       …
+    ◆ Add rate limiter
+                           Web app  3
+                              Orchestrator        claude-code  Idle             …
+                            ◐ Fix login redirect  codex        Working          …
+                            ◆ Add rate limiter    claude-code  Awaiting review  …
+
+enter open   o chat   b board   v orchestrator   p git   n new worker   / filter   ? help
 ```
 
-- **Header:** the scope, session counts (working and needing you), who owns
-  the daemon (`Daemon: started by dash`, or `Daemon: shared` for one the
-  desktop app or another client runs), and the connection state: `● Live`
-  while the change stream is attached, `○ Polling` while it is not,
-  `● Daemon not reachable` when the daemon is down.
+- **Header:** the scope, and how many sessions need you or are working. The
+  connection shows only when something is off: `Polling` while the change
+  stream is not attached, `Daemon not reachable` when the daemon is down.
+- **Footer:** the current screen's main keys. Those that do not fit are left
+  out whole; `?` lists them all, and says who owns the daemon.
 - **Projects sidebar:** a compact directory, as in the desktop app. Choosing a
   project scopes the session list to it. `space` shows or hides a project's
   workers under it, newest first, each with its status glyph; `enter` on a
@@ -54,18 +55,17 @@ j/k move · enter details · o chat · O orchestrator · c new chat · s setting
   collapses below 60 columns.
 - **Sessions:** grouped by project. Within a project the orchestrator leads
   and workers follow newest first. The order never depends on status, so rows
-  do not jump when a session changes state. Columns are session name, kind
-  (worker or orchestrator), agent, status, branch, PR, CI, review and last
-  update. Narrow terminals drop branch, agent, review, kind, update and CI, in
-  that order.
+  do not jump when a session changes state. Columns are session name, agent,
+  status, branch, PR, CI, review and last update; only the status is coloured.
+  Narrow terminals drop branch, agent, review, update and CI, in that order.
 - **Board** (`b` switches, and the choice is remembered): the desktop app's
   board in place of the list. See [Board](#board).
 - **Orchestrator overview** (`v`, or `enter` on an orchestrator): what an
   orchestrator is doing. See [Orchestrator overview](#orchestrator-overview).
-- **Details** (`enter` on a worker): status and board lane, session id, project, kind,
-  agent and model, branch with commit and push state, issue, activity, age,
-  each pull request with its state, CI, review decision, unresolved threads
-  and link, the session's five newest worker reports, and its three most
+- **Details** (`enter` on a worker): status and board lane, each pull request
+  with its state, CI, review decision, unresolved threads and link, then the
+  session id, project, agent and model, branch with commit and push state,
+  issue, activity and age, the session's five newest worker reports, and its three most
   recent turns. `enter` again opens the session's chat.
 - **Chat** (`o`, or `enter` in details): the session's conversation, as in
   the desktop chat pane: your messages, the agent's replies (with `…` while
@@ -78,20 +78,20 @@ j/k move · enter details · o chat · O orchestrator · c new chat · s setting
 
 The lanes are the desktop board's: Building, Validating, In review and Ready,
 from the daemon's `kanbanColumn`. Cards that need a person come first in their
-lane, with a heavy red edge, then the most recently updated. A card shows the
-task, agent, branch, issue, pull requests with their open review comments,
-status and last update. When a session's pull requests stand differently, the
-status counts them ("2 awaiting review · 1 merged"). As on the desktop,
+lane, then the most recently updated. A card shows the task, its status and last
+update, then dimmed its agent, branch, issue and pull requests with their open
+review comments. When a session's pull requests stand differently, the
+status counts them ("2 awaiting review", with "1 merged" under it). As on the desktop,
 orchestrators, bots' sessions and archived sessions have no card.
 
 The arrow keys (or `h` `j` `k` `l`) move between cards and lanes, and left of
 the first lane is the sidebar. Every action works on the selected card. A lane
 needs 22 columns; a narrower terminal shows the lanes that fit, with a line
-counting all four, and follows the selection.
+counting the hidden ones, and follows the selection.
 
 ### Orchestrator overview
 
-Set apart by its own colour, edge and `ORCHESTRATOR` badge:
+Titled "<project> orchestrator" in its own colour:
 
 - what it is doing now, or that it waits for your answer;
 - its pending questions and approvals;
@@ -111,7 +111,7 @@ board prints (for example "Needs input", "CI failing", "Awaiting review",
 "Mergeable"). The details view adds the board lane: Building, Validating, In
 review, or Ready. The dashboard never derives status of its own.
 
-Each row has one status glyph, chosen the way the desktop sidebar chooses its
+A row that is not quiet has one status glyph, chosen the way the desktop sidebar chooses its
 row indicator. Every glyph has its own shape as well as its colour:
 
 | Glyph | Meaning |
@@ -120,7 +120,7 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `▲` red | Needs you: waiting for input, blocked, CI failing, merge conflicts, or changes requested. |
 | `◆` amber | In review and the next turn is a person's, or AO's review failed. |
 | `✓` green | Ready: mergeable or approved. Purple when merged. |
-| `○` grey | Nothing needed: idle, draft, or AO's own review loop. |
+| none | Nothing needed: idle, draft, or AO's own review loop. |
 
 ## Keys
 
@@ -242,9 +242,8 @@ Scroll with the mouse wheel or trackpad, or:
 | `shift+↑` / `shift+↓` | One line; plain `↑` / `↓` too while the message box is empty |
 | `ctrl+home` / `ctrl+end` | To the top or bottom; plain `home` / `end` too while the message box is empty |
 
-The bar under the transcript has the same as buttons to click: Top, Up, Down and
-Bottom. While you are scrolled up, new replies do not move what you are reading;
-the bar counts them instead. Scrolling to the bottom, or sending, follows the
+`Top`, `Up`, `Down` and `Bottom` under the transcript do the same when clicked. While you are scrolled up, new replies do not move what you are reading;
+the same line counts them instead. Scrolling to the bottom, or sending, follows the
 chat again.
 
 The chat takes the mouse for this, so selecting text needs your terminal's
@@ -467,7 +466,7 @@ replaces that daemon with its own (`POST /shutdown`, then starts a new one).
 Because a dash-started daemon is headless, the replacement is kept alive after
 the app quits. The two never run side by side on one data directory.
 
-dash follows the change: its stream reconnects to the new daemon, the header
+dash follows the change: its stream reconnects to the new daemon, help
 switches to `Daemon: shared`, and on quit the daemon no longer matches
 `daemon.json`, so dash leaves it running. The replacement interrupts Chat
 sessions without a persistent host, as any daemon restart does.
