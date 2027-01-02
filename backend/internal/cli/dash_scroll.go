@@ -47,7 +47,7 @@ func absInt(n int) int { return max(n, -n) }
 
 // chatViewHeight is the number of transcript lines the chat view shows.
 func (m dashModel) chatViewHeight() int {
-	return max(m.mainHeight()-dashChatHead-dashChatBarLines-dashChatComposeHeight, 1)
+	return max(m.mainHeight()-dashChatHead-dashChatBarLines-dashChatComposeHeight-len(m.answerLines(m.mainWidth())), 1)
 }
 
 // chatTranscriptAt is where the transcript starts in the chat's body.

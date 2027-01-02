@@ -132,7 +132,9 @@ func dashApplyTheme(id string, dark bool) (background, foreground color.Color) {
 	dashColorSelected = lipgloss.Color(p.element)
 	dashColorAccent = lipgloss.Color(p.accent)
 	dashMuted = lipgloss.NewStyle().Foreground(dashColorMuted)
-	dashRule = lipgloss.NewStyle().Foreground(lipgloss.Blend1D(5, lipgloss.Color(p.bg), lipgloss.Color(p.text))[1])
+	blend := lipgloss.Blend1D(5, lipgloss.Color(p.bg), lipgloss.Color(p.text))
+	dashRule = lipgloss.NewStyle().Foreground(blend[1])
+	dashEdge = lipgloss.NewStyle().Foreground(blend[2])
 	if !named {
 		return nil, nil
 	}
@@ -149,6 +151,8 @@ func dashStyleTextarea(ta *textarea.Model, dark bool) {
 		st.Prompt = dashMuted
 	}
 	s.Cursor.Color = dashColorAccent
+	// A blink is a wake-up and a redraw twice a second for as long as a box is open.
+	s.Cursor.Blink = false
 	ta.SetStyles(s)
 }
 
@@ -160,6 +164,7 @@ func dashStyleInput(in *textinput.Model, dark bool) {
 		st.Prompt = dashMuted
 	}
 	s.Cursor.Color = dashColorAccent
+	s.Cursor.Blink = false
 	in.SetStyles(s)
 }
 
@@ -180,7 +185,7 @@ func (m *dashModel) applyTheme() {
 		dark = !m.termLight
 	}
 	m.canvasBG, m.canvasFG = dashApplyTheme(m.prefs.Theme, dark)
-	for _, in := range []*textinput.Model{&m.filter, &m.spawnName, &m.addPath, &m.addURL, &m.newChatAgent, &m.settings.input} {
+	for _, in := range []*textinput.Model{&m.filter, &m.spawnName, &m.addPath, &m.addURL, &m.newChatAgent, &m.settings.input, &m.answer.input} {
 		dashStyleInput(in, dark)
 	}
 	for _, ta := range []*textarea.Model{&m.compose, &m.spawnPrompt, &m.newChatMessage, &m.chatCompose, &m.settings.area} {

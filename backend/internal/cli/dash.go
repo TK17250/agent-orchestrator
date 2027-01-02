@@ -49,8 +49,10 @@ Keys: j/k move, tab switches panes, enter opens details, or a project's
 orchestrator chat in the sidebar, space shows a project's workers there, O chats
 with the orchestrator, o opens the selected session's chat, c starts a new chat,
 a adds a project, s opens settings, t picks a theme, / filters, m sends a
-message, x kills a session (asks first), n starts a worker, ? shows help,
-q quits.
+message, x kills a session (asks first), n starts a worker and can choose its
+agent, model and effort, d shows the changed files, A lists archived sessions to
+restore or delete, i shows notifications, ? shows help, q quits. In a chat, tab
+answers what the agent asks and ctrl+x stops its turn.
 
 The dashboard needs an interactive terminal. For plain or scripted output use
 ` + "`ao status`" + ` or ` + "`ao session ls`" + `.`,
@@ -86,7 +88,7 @@ func (c *commandContext) runDash(ctx context.Context, opts dashOptions) error {
 		daemon.Close()
 		return err
 	}
-	backend := httpDashBackend{c: c, daemon: daemon, prs: &dashPRCache{}}
+	backend := httpDashBackend{c: c, daemon: daemon, prs: &dashPRCache{}, lists: &dashListCache{}}
 	first, err := backend.Snapshot(ctx, opts.project)
 	if err != nil {
 		// An unknown project must not leave behind a daemon this run started.

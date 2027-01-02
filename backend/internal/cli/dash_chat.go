@@ -25,6 +25,9 @@ import (
 const (
 	// dashChatLimit is how many transcript rows the chat view reads.
 	dashChatLimit = 120
+	// dashOutputLimit is the least command output the daemon sends; the chat
+	// shows none of it.
+	dashOutputLimit = 64
 	// dashChatTurns is how many turns a terminal session's chat view reads.
 	dashChatTurns = 10
 	// dashChatPollBusy refreshes a chat while the agent is answering, so
@@ -77,6 +80,8 @@ type dashConversation struct {
 	// Entries are oldest first.
 	Entries       []dashChatEntry
 	HasMoreBefore bool
+	// Asks are the approvals and questions it waits on, oldest first.
+	Asks []pendingRequest
 }
 
 func (c dashConversation) busy() bool {
@@ -92,8 +97,13 @@ func (c dashConversation) busy() bool {
 }
 
 // Conversation reads a session's chat the way the desktop chat pane does.
-func (b httpDashBackend) Conversation(ctx context.Context, sessionID string) (dashConversation, error) {
-	return b.conversation(ctx, sessionID, dashChatLimit)
+func (b httpDashBackend) Conversation(ctx context.Context, sessionID string, waiting bool) (dashConversation, error) {
+	conv, err := b.conversation(ctx, sessionID, dashChatLimit)
+	if err == nil && waiting && len(conv.Asks) == 0 && conv.Mode != sessionModeTUI {
+		// The chat is worth showing without what its subagents ask.
+		conv.Asks, _ = b.c.subagentRequests(ctx, sessionID)
+	}
+	return conv, err
 }
 
 func (b httpDashBackend) conversation(ctx context.Context, sessionID string, limit int) (dashConversation, error) {
@@ -110,7 +120,7 @@ func (b httpDashBackend) conversation(ctx context.Context, sessionID string, lim
 			ErrorMessage string `json:"errorMessage"`
 		} `json:"turns"`
 	}
-	params := url.Values{"limit": {strconv.Itoa(limit)}}
+	params := url.Values{"limit": {strconv.Itoa(limit)}, "outputLimit": {strconv.Itoa(dashOutputLimit)}}
 	err := b.c.getJSON(ctx, apiPath("sessions/"+url.PathEscape(sessionID)+"/conversation", params), &snap)
 	var apiErr apiResponseError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict && apiErr.ErrorBody.Code == "SESSION_MODE_MISMATCH" {
@@ -125,8 +135,15 @@ func (b httpDashBackend) conversation(ctx context.Context, sessionID string, lim
 	conv.HasMoreBefore = snap.HasMoreBefore
 	for _, raw := range append(snap.Messages, snap.Activities...) {
 		var e dashChatEntry
-		if json.Unmarshal(raw, &e) == nil && e.Kind != "" {
-			conv.Entries = append(conv.Entries, e)
+		if json.Unmarshal(raw, &e) != nil || e.Kind == "" {
+			continue
+		}
+		conv.Entries = append(conv.Entries, e)
+		var ask pendingRequest
+		if e.Status == "pending" && (e.ActivityKind == "approval" || e.ActivityKind == "user_input") &&
+			json.Unmarshal(raw, &ask) == nil && ask.RequestID != "" {
+			ask.SessionID = sessionID
+			conv.Asks = append(conv.Asks, ask)
 		}
 	}
 	for _, turn := range snap.Turns {
@@ -229,6 +246,7 @@ func (m dashModel) openChat(sessionID string) (dashModel, tea.Cmd) {
 	}
 	if m.mode != modeChat && m.mode != modeGit {
 		m.chatFromOverview = m.mode == modeOrchestrator
+		m.chatReturn = m.mode
 	}
 	m.mode = modeChat
 	if m.chat.SessionID != sessionID {
@@ -298,10 +316,12 @@ func (m *dashModel) startChatFetch() tea.Cmd {
 	m.chatStale = false
 	m.chatLastFetch = m.now()
 	backend, ctx, id := m.backend, m.ctx, m.chat.SessionID
+	sess, _ := m.chatSession()
+	waiting := dashSessionNeedsInput(sess)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, dashFetchTimeout)
 		defer cancel()
-		conv, err := backend.Conversation(ctx, id)
+		conv, err := backend.Conversation(ctx, id, waiting)
 		conv.SessionID = id
 		return dashChatMsg{conv: conv, err: err}
 	}
@@ -337,9 +357,10 @@ func (m dashModel) applyChat(msg dashChatMsg) (tea.Model, tea.Cmd) {
 
 // chatPollDue reports whether the open chat should be read again now.
 func (m dashModel) chatPollDue() bool {
-	if m.mode != modeChat || m.chatFetching {
-		return false
-	}
+	return m.mode == modeChat && !m.chatFetching && !m.now().Before(m.chatPollAt())
+}
+
+func (m dashModel) chatPollAt() time.Time {
 	busy, idle := dashChatPollBusy, dashChatPollIdle
 	if m.saving() {
 		busy, idle = dashChatPollBusySaving, dashChatPollIdleSaving
@@ -351,15 +372,32 @@ func (m dashModel) chatPollDue() bool {
 	if m.chat.busy() || m.chatSending || m.chatPending != "" || m.chatStale {
 		interval = busy
 	}
-	return m.now().Sub(m.chatLastFetch) >= interval
+	return m.chatLastFetch.Add(interval)
 }
 
 func (m dashModel) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+x" {
+		return m.stopTurn()
+	}
+	if m.answer.focused {
+		switch msg.String() {
+		case "pgup", "pgdown", "shift+up", "shift+down", "ctrl+home", "ctrl+end":
+		default:
+			return m.handleAnswerKey(msg)
+		}
+	}
 	if next, scrolled := m.scrollChatKey(msg.String()); scrolled {
 		return next, nil
 	}
 	switch msg.String() {
+	case "tab":
+		return m.focusAnswer(true)
 	case "esc":
+		if m.chatReturn == modeArchive || m.chatReturn == modeInbox {
+			m.chatCompose.Blur()
+			m.mode = m.chatReturn
+			return m, nil
+		}
 		if m.chatFromOverview && m.chat.SessionID == m.orch.id {
 			m.chatCompose.Blur()
 			return m.openOverview(m.orch.id)
@@ -674,7 +712,10 @@ func (m dashModel) renderChat(w int) []string {
 		}
 	}
 	state := ""
+	archived := slices.IndexFunc(m.archive.sessions, func(s dashSession) bool { return s.ID == m.chat.SessionID })
 	switch {
+	case m.chatReturn == modeArchive && archived >= 0:
+		title, state = dashSessionTitle(m.archive.sessions[archived]), "Archived"
 	case m.chat.Mode == sessionModeTUI:
 		state = "Terminal"
 		if s, ok := m.chatSession(); ok && m.liveHandle() != "" {
@@ -704,6 +745,7 @@ func (m dashModel) renderChat(w int) []string {
 		bar += part.style.Render(part.text)
 	}
 	lines = append(lines, fitLine(bar, w))
+	lines = append(lines, m.answerLines(w)...)
 	lines = append(lines, strings.Split(m.chatCompose.View(), "\n")...)
 	return lines
 }

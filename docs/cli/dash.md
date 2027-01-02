@@ -22,7 +22,8 @@ either is a pipe or a file, it exits 1 and suggests `ao status` or
 With the dashboard you can do the everyday desktop-app work without the
 desktop app: add a project (create a new one, open an existing folder, or
 clone from Git), chat with a project's orchestrator, start a new chat in a
-project or standalone, chat with any session, and change settings.
+project or standalone, chat with any session and answer what it asks, read its
+changes, bring archived sessions back, and change settings.
 
 ## Layout
 
@@ -44,7 +45,7 @@ enter open   o chat   b board   v orchestrator   p git   n new worker   / filter
 ```
 
 - **Header:** the scope, how many sessions there are, are working and need you,
-  and the connection: `● Live` while the change stream is attached,
+  how many notifications are new, and the connection: `● Live` while the change stream is attached,
   `○ Polling` while it is not, `● Daemon not reachable` when the daemon is
   down. A narrow terminal drops counts from the left and keeps the connection.
 - **Footer:** the current screen's main keys. Those that do not fit are left
@@ -85,9 +86,13 @@ review comments. When a session's pull requests stand differently, the
 status counts them ("2 awaiting review", with "1 merged" under it). As on the desktop,
 orchestrators, bots' sessions and archived sessions have no card.
 
+Each card is a box, and a line divides the lanes. The selected card has a heavy
+edge. A lane taller than the window shows whole cards around the selected one
+and counts the others above and below.
+
 The arrow keys (or `h` `j` `k` `l`) move between cards and lanes, and left of
 the first lane is the sidebar. Every action works on the selected card. A lane
-needs 22 columns; a narrower terminal shows the lanes that fit, with a line
+needs 24 columns; a narrower terminal shows the lanes that fit, with a line
 counting the hidden ones, and follows the selection.
 
 ### Orchestrator overview
@@ -138,9 +143,12 @@ row indicator. Every glyph has its own shape as well as its colour:
 | `esc` | Close details, or clear the filter |
 | `/` | Filter sessions by name, id, branch, agent, status, or PR number (`#42`) |
 | `p` | Commit, push and pull requests for the selected session (see [Git and pull requests](#git-and-pull-requests)); `ctrl+g` in a chat |
+| `d` | [Changed files](#changed-files) of the selected session; also in the git view |
+| `i` | [Notifications](#notifications) |
+| `A` | [Archived sessions](#archived-sessions) |
 | `m` | Send a message to the selected session |
 | `x` | Kill the selected session (asks first) |
-| `n` | Start a new worker |
+| `n` | Start a new worker (see [New worker](#new-worker)) |
 | `c` | Start a new chat (see [New chat](#new-chat)) |
 | `o` | Chat with the selected session (`enter` in details does the same) |
 | `a` | Add a project (see [Add project](#add-project)) |
@@ -161,7 +169,7 @@ Actions call the same daemon routes and shared CLI code as their commands:
 | --- | --- | --- |
 | `m` send a message (`enter` sends, `ctrl+j` adds a newline) | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 | `x` kill, after a `y` confirmation | `ao session kill <id>` | `POST /api/v1/sessions/{id}/kill` |
-| `n` new worker with a task name and an optional prompt | `ao spawn --project <id> --name <name> --prompt <prompt>` | `POST /api/v1/sessions`, then `GET /api/v1/sessions/{id}` until the start settles |
+| `n` new worker with a task name and an optional prompt | `ao spawn --project <id> --name <name> --prompt <prompt> [--agent <agent> --model <model>]` | `POST /api/v1/sessions`, then `GET /api/v1/sessions/{id}` until the start settles |
 | `a` add project: create new | `ao project add` after creating the folder | `POST /api/v1/projects/initialize` (`create: true`), `POST /api/v1/projects`, `POST /api/v1/orchestrators` |
 | `a` add project: open existing folder | `ao project add --path <dir>` | `POST /api/v1/projects` (after `POST /api/v1/projects/initialize` if you agree to initialize Git), `POST /api/v1/orchestrators` |
 | `a` add project: clone from Git | none | `POST /api/v1/projects/clone`, `POST /api/v1/orchestrators` |
@@ -173,13 +181,48 @@ Actions call the same daemon routes and shared CLI code as their commands:
 | `p` remove from the merge queue | none | `POST /api/v1/prs/{n}/dequeue` |
 | `p` ready, draft, close (after a `y` confirmation), reopen | none | `POST /api/v1/prs/{n}/state` |
 | chat: send a message | none | `POST /api/v1/sessions/{id}/conversation/messages` |
+| chat: answer an approval or a question | `ao session answer <id>` | `POST /api/v1/sessions/{id}/conversation/approvals/{requestId}/resolve`, `POST /api/v1/sessions/{id}/conversation/inputs/{requestId}/resolve` |
+| chat: `ctrl+x` stop the turn | `ao session interrupt <id>` | `POST /api/v1/sessions/{id}/stop-turn` |
+| `A` restore, after a `y` confirmation | `ao session restore <id>` | `POST /api/v1/sessions/{id}/restore` |
+| `A` delete, after a `y` confirmation | `ao session delete <id> --cleanup` | `DELETE /api/v1/sessions/{id}?cleanup=true&keepArtifacts=true` |
+| `i` mark seen, dismiss, clear all | none | `POST /api/v1/notifications/read-all`, `DELETE /api/v1/notifications/{id}`, `DELETE /api/v1/notifications` |
 | chat: send to a terminal session | `ao send --session <id> --message <text>` | `POST /api/v1/sessions/{id}/send` |
 
 A new worker goes to the project selected in the sidebar, else the selected
-session's project, else the only project in view. It uses the project's
-configured worker agent; if the project has none, the dashboard shows the
-same error `ao spawn` does. A kill keeps a worktree that has uncommitted
+session's project, else the only project in view. A kill keeps a worktree that has uncommitted
 changes, as `ao session kill` does, and the result line says so.
+
+### New worker
+
+`n` asks for a task name and an optional prompt. `tab` goes on to **Agent**,
+**Model** and **Effort**, which start at the project's defaults. `←` / `→` step
+through the choices and a letter jumps to the next one that starts with it.
+Agents are the installed ones; an agent's models are read when you reach
+**Model**, and effort levels are those of the chosen model. `enter` in any field
+after the name starts the worker.
+
+### Changed files
+
+`d` lists the files the session changed against its base branch, with lines
+added and removed; `tab` switches to uncommitted changes only. `enter` opens a
+file's diff, `j` / `k` and `pgup` / `pgdn` scroll it, and `h` / `l` go to the
+file before or after. It only reads. The list and a diff are read when opened
+and on `r`, never in the background.
+
+### Archived sessions
+
+`A` lists the terminated sessions of the project in the sidebar, or of every
+project, the most recently updated first. `enter` reads a session's chat, `u`
+restores it and `x` deletes it with its history and worktree; both ask first. A
+worktree with uncommitted changes is never forced: the session is then not
+deleted. Artifact files are kept.
+
+### Notifications
+
+`i` lists the daemon's notifications, the newest first. Opening the list marks
+what it shows as seen, as in the desktop app. `enter` opens the session's chat,
+or its git view for a pull request; `x` dismisses one and `X`, after a `y`
+confirmation, all of them.
 
 ### Add project
 
@@ -276,6 +319,18 @@ delivers the message. A message that could not be sent stays in the box with the
 reason above it. The chat also shows why a turn failed (a usage limit, a signed
 out agent) and why an agent could not start.
 
+#### Answering and stopping
+
+When the agent needs an approval or asks a question, a panel above the message
+box shows it in full. `tab` moves into the panel, `↑` / `↓` choose and `enter`
+answers; `esc` goes back to your message. The panel never takes the keyboard by
+itself, so an `enter` meant for a message cannot approve anything. In a question
+with several answers `space` ticks each one, and a question may also take your
+own words. Questions asked together are sent together after the last one. What a
+session's subagent asks shows here too.
+
+`ctrl+x` stops the agent's turn.
+
 ### Git and pull requests
 
 `p` opens the selected session's branch: uncommitted files, commits, whether
@@ -368,8 +423,13 @@ work, Always, or Never):
 | Orchestrator overview on screen | at most every 6 seconds for its chat and reports; nothing while it is closed |
 | Terminal in the background, where the terminal reports focus | at most every 15 seconds; returning refreshes at once |
 
-It also redraws only when something visible changed, and reads a pull request's
-CI and review details again only when its facts change or after 25 seconds.
+It also redraws only when something visible changed, draws only the rows and
+cards on screen, and between reads sleeps until the next one is due. An
+unchanged session list is not sent again (`If-None-Match`). Projects are read at
+most every 10 seconds and the count of new notifications at most every 15, and
+only when the board refreshes. A pull request's CI and review details are read
+again when the change stream says they changed, when its facts change, or after 5
+minutes (25 seconds without the stream). `r` reads everything again.
 
 **Sleep idle chat agents** goes further and stops the agent process of a worker
 chat that sits idle; it starts again with the next message. The daemon forgets
@@ -491,12 +551,17 @@ sessions without a persistent host, as any daemon restart does.
 | Sessions | `GET /api/v1/sessions?active=true[&project=<id>]` |
 | PR CI, review and thread counts | `GET /api/v1/sessions/{id}/pr` |
 | Git view | `GET /api/v1/sessions/{id}`, `GET /api/v1/sessions/{id}/pr`, `GET /api/v1/sessions/{id}/workspace/manifest`, `GET /api/v1/sessions/{id}/workspace/events` (held while open), `POST /api/v1/prs/{n}/details` |
+| Changed files | `GET /api/v1/sessions/{id}/workspace/manifest`, `POST /api/v1/sessions/{id}/workspace/diffs` |
+| Archived sessions | `GET /api/v1/sessions?active=false&limit=50` |
+| Notifications | `GET /api/v1/notifications` |
+| Agents and models for a new worker | `GET /api/v1/agents/readiness`, `GET /api/v1/agents/{agent}/models`, `GET /api/v1/settings` |
+| What a waiting session's subagents ask | `GET /api/v1/sessions?kind=subagent&parentSessionId=<id>&active=true`, then their conversations |
 | Worker reports (details) | `GET /api/v1/reports?projectId=<id>` |
 | Recent turns (details) | `GET /api/v1/sessions/{id}/history?limit=3` |
 | Starting an exited agent before sending | `POST /api/v1/sessions/{id}/resume-agent` |
-| Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120` |
+| Chat transcript | `GET /api/v1/sessions/{id}/conversation?limit=120&outputLimit=64` |
 | A terminal session's open turn | `GET /mux` (WebSocket, held while its chat is open and its agent works) |
-| Orchestrator overview | `GET /api/v1/sessions/{id}/conversation?limit=40`, `GET /api/v1/reports?projectId=<id>` |
+| Orchestrator overview | `GET /api/v1/sessions/{id}/conversation?limit=40&outputLimit=64`, `GET /api/v1/reports?projectId=<id>` |
 | Finding a project already registered for a folder | `GET /api/v1/projects`, `GET /api/v1/projects/{id}` |
 | Change stream | `GET /api/v1/events?after=latest` |
 | Daemon identity and health | `running.json`, `GET /healthz`, `GET /readyz` |
@@ -511,16 +576,13 @@ indentation.
 
 - Typing directly into a session's live terminal. Use the desktop app; for chat use
   the chat view.
-- Answering approvals and questions, attachments, model and effort choice,
-  side chats, and editing earlier messages in the chat view. Use the desktop
-  app or `ao session answer`.
+- Attachments, changing the model or effort of a running chat, side chats, and
+  editing earlier messages in the chat view. Use the desktop app.
 - Workspace projects (several repositories under one folder) and cloud
   projects. Use `ao project add --as-workspace` or the desktop app.
 - On board cards: artifacts, memory and token use, and reviewer avatars.
-- Archived (terminated) sessions, restore and delete. Use
-  `ao session ls --include-terminated`, `ao session restore`, and
-  `ao session delete`.
-- Choosing the agent, model, branch or issue for a new worker. Use `ao spawn`.
+- Choosing the branch or issue for a new worker. Use `ao spawn`.
+- Commenting on a diff or editing files. Use the desktop app.
 - Merging a pull request that is part of a stack, and merging past branch
   protection as an administrator. Use the desktop app.
 - Resolving review comments and AO reviews. Use `ao pr` and `ao review`.

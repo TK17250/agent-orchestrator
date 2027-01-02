@@ -16,8 +16,9 @@ import (
 var dashLanes = []string{"building", "validating", "needs_review", "ready"}
 
 const (
-	dashLaneMinWidth = 22
-	dashLaneGap      = 2
+	dashLaneMinWidth = 24
+	// dashLaneGap is the divider between two lanes, with a space on each side.
+	dashLaneGap = 3
 )
 
 func dashIsBot(s dashSession) bool {
@@ -332,7 +333,16 @@ func (m dashModel) renderBoard(w, h int) []string {
 		}
 		columns = append(columns, m.renderLane(dashLanes[i], lanes[i], card, laneW, bodyH))
 	}
+	divider := dashEdge.Render(" │ ")
 	for y := range bodyH {
+		if y == dashLaneHead-1 {
+			rules := make([]string, len(columns))
+			for i := range rules {
+				rules[i] = strings.Repeat("─", laneW)
+			}
+			lines = append(lines, dashEdge.Render(strings.Join(rules, "─┼─")))
+			continue
+		}
 		cells := make([]string, len(columns))
 		for i, column := range columns {
 			if y < len(column) {
@@ -340,50 +350,67 @@ func (m dashModel) renderBoard(w, h int) []string {
 			}
 			cells[i] = fitLine(cells[i], laneW)
 		}
-		lines = append(lines, strings.Join(cells, strings.Repeat(" ", dashLaneGap)))
+		lines = append(lines, strings.Join(cells, divider))
 	}
 	return lines
 }
 
+// dashLaneHead is a lane's name and the rule under it.
+const dashLaneHead = 2
+
 func (m dashModel) renderLane(lane string, cards []dashSession, selected, w, h int) []string {
 	lines := make([]string, 0, h)
-	lines = append(lines,
-		"  "+dashBold.Render(dashLaneLabel(lane))+"  "+dashMuted.Render(fmt.Sprint(len(cards))),
-		"")
+	lines = append(lines, " "+dashLaneColor(lane).Bold(true).Render(dashLaneLabel(lane))+"  "+dashMuted.Render(fmt.Sprint(len(cards))), "")
+	if len(cards) == 0 {
+		return lines
+	}
 	h -= len(lines)
-	body := make([]string, 0, 6*len(cards))
-	ends := make([]int, len(cards))
-	for i, s := range cards {
-		body = append(body, m.renderCard(s, i == selected, w)...)
-		ends[i] = len(body)
-		body = append(body, "")
-	}
-	start := 0
-	if selected >= 0 {
-		start = max(ends[selected]-h+1, 0)
-	}
-	if len(body)-1 <= h {
-		start = 0
-	}
-	end := min(start+h, len(body))
-	visible := slices.Clone(body[start:end])
-	if hidden := len(cards) - countUpTo(ends, end); hidden > 0 && len(visible) > 0 {
-		visible[len(visible)-1] = dashMuted.Render(fmt.Sprintf("  %d more", hidden))
-	}
-	return append(lines, visible...)
-}
-
-// countUpTo is how many cards end at or before line end.
-func countUpTo(ends []int, end int) int {
-	n := 0
-	for _, e := range ends {
-		if e <= end {
-			n++
+	drawn := make(map[int][]string)
+	card := func(i int) []string {
+		if drawn[i] == nil {
+			drawn[i] = m.renderCard(cards[i], i == selected, w)
 		}
+		return drawn[i]
 	}
-	return n
+	first, last := laneWindow(len(cards), selected, h, card)
+	if first > 0 || last < len(cards) {
+		first, last = laneWindow(len(cards), selected, h-1, card)
+	}
+	for i := first; i < last; i++ {
+		lines = append(lines, card(i)...)
+	}
+	var hidden []string
+	if first > 0 {
+		hidden = append(hidden, fmt.Sprintf("%d above", first))
+	}
+	if n := len(cards) - last; n > 0 {
+		hidden = append(hidden, fmt.Sprintf("%d more", n))
+	}
+	if len(hidden) > 0 {
+		lines = append(lines[:min(len(lines), h+dashLaneHead-1)], dashMuted.Render("  "+strings.Join(hidden, ", ")))
+	}
+	return lines
 }
 
+// laneWindow picks the whole cards that fit in h lines with the selected one
+// among them. It draws only those, so a long lane costs no more than a short one.
+func laneWindow(count, selected, h int, card func(int) []string) (first, last int) {
+	first = max(selected, 0)
+	last = first + 1
+	used := len(card(first))
+	for first > 0 && used+len(card(first-1)) <= h {
+		first--
+		used += len(card(first))
+	}
+	for last < count && used+len(card(last)) <= h {
+		used += len(card(last))
+		last++
+	}
+	return first, last
+}
+
+// renderCard draws one task as a box. The selected one has a heavy edge, so it
+// stands out without colour too.
 func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 	status, detail, statusStyle := dashCardStatus(s)
 	highlight := selected && m.focus == paneSessions && m.mode == modeBrowse
@@ -393,16 +420,14 @@ func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 		}
 		return st.Render(text)
 	}
-	bar, titleStyle := " ", dashPlain
+	box, edge, titleStyle := lipgloss.RoundedBorder(), dashEdge, dashPlain
 	if selected {
-		bar, titleStyle = "›", dashBold
+		box, edge, titleStyle = lipgloss.ThickBorder(), lipgloss.NewStyle().Foreground(dashColorAccent), dashBold
 	}
-	inner := max(w-2, 1)
-	var lines []string
-	row := func(content string) {
-		lines = append(lines, paint(bar+" ", titleStyle)+content)
-		bar = " "
-	}
+	inner := max(w-4, 1)
+	side, pad := edge.Render(box.Left), paint(" ", dashPlain)
+	lines := []string{edge.Render(box.TopLeft + strings.Repeat(box.Top, inner+2) + box.TopRight)}
+	row := func(content string) { lines = append(lines, side+pad+content+pad+side) }
 	title := strings.Split(ansi.Wrap(dashSessionTitle(s), inner, ""), "\n")
 	if len(title) > 2 {
 		title = []string{title[0], strings.Join(title[1:], " ")}
@@ -432,7 +457,7 @@ func (m dashModel) renderCard(s dashSession, selected bool, w int) []string {
 	if prs := dashCardPRs(s); prs != "" {
 		row(paint(fitText(prs, inner), dashMuted))
 	}
-	return lines
+	return append(lines, edge.Render(box.BottomLeft+strings.Repeat(box.Bottom, inner+2)+box.BottomRight))
 }
 
 // dashCardPRs lists a card's pull requests by state, with open review threads.

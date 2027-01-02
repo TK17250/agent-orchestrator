@@ -47,7 +47,8 @@ func dashCollect(cmd tea.Cmd) []tea.Msg {
 			out = append(out, dashCollect(c)...)
 		}
 		return out
-	case dashSnapshotMsg, dashDetailMsg, dashActionMsg, dashProjectAddedMsg, dashChatStartedMsg, dashChatMsg, dashChatSentMsg, dashSettingsMsg, dashOverviewMsg, dashLiveMsg:
+	case dashSnapshotMsg, dashDetailMsg, dashActionMsg, dashProjectAddedMsg, dashChatStartedMsg, dashChatMsg, dashChatSentMsg, dashSettingsMsg, dashOverviewMsg, dashLiveMsg,
+		dashAnsweredMsg, dashChangesMsg, dashPatchMsg, dashArchiveMsg, dashArchiveDoneMsg, dashInboxMsg, dashInboxDoneMsg, dashAgentsMsg, dashModelsMsg:
 		return []tea.Msg{msg}
 	}
 	return nil

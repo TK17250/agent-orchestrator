@@ -27,15 +27,35 @@ type dashBackend interface {
 	Detail(ctx context.Context, sess dashSession) (dashDetail, error)
 	Send(ctx context.Context, sessionID, message string) error
 	Kill(ctx context.Context, sessionID string) (killSessionResponse, error)
-	Spawn(ctx context.Context, projectID, name, prompt string) (spawnedSession, error)
+	Spawn(ctx context.Context, req dashSpawnRequest) (spawnedSession, error)
+	// Agents lists the installed agents, and Models what one of them offers.
+	Agents(ctx context.Context) ([]dashOption, error)
+	Models(ctx context.Context, agent, project string) ([]agentModel, error)
 	// AddProject creates, opens or clones a project and starts its
 	// orchestrator, like the desktop app's add-project flow.
 	AddProject(ctx context.Context, req dashAddProjectRequest) (dashAddProjectResult, error)
 	// NewChat starts a chat in a project, or a standalone one when projectID
 	// is empty, and returns its session id.
 	NewChat(ctx context.Context, projectID, agent, message string) (string, error)
-	// Conversation reads a session's chat transcript.
-	Conversation(ctx context.Context, sessionID string) (dashConversation, error)
+	// Conversation reads a session's chat transcript. waiting looks for what its
+	// subagents ask too.
+	Conversation(ctx context.Context, sessionID string, waiting bool) (dashConversation, error)
+	// Answer resolves an approval or a question.
+	Answer(ctx context.Context, answer dashAnswer) error
+	// StopTurn interrupts what the session's agent is doing.
+	StopTurn(ctx context.Context, sessionID string) error
+	// Changes lists the files a session changed, and Patch reads one's diff.
+	Changes(ctx context.Context, sessionID string) (dashChangeList, error)
+	Patch(ctx context.Context, sessionID, scope string, file dashDiffFile) (dashPatch, error)
+	// Archived reads a page of terminated sessions, newest first.
+	Archived(ctx context.Context, project, cursor string) (dashArchivePage, error)
+	Restore(ctx context.Context, sessionID string) error
+	DeleteSession(ctx context.Context, sessionID string) error
+	// Inbox reads a page of notifications, newest first.
+	Inbox(ctx context.Context, cursor string) (dashInboxPage, error)
+	ReadNotifications(ctx context.Context, ids []string) error
+	// DismissNotification deletes one notification, or all of them for "".
+	DismissNotification(ctx context.Context, id string) error
 	// Overview reads what an orchestrator is doing and its workers' reports.
 	Overview(ctx context.Context, orch dashSession) (dashOverview, error)
 	// SendChat posts a person's message to a chat session.
@@ -52,6 +72,8 @@ type dashBackend interface {
 	LoadPRDetails(ctx context.Context, pr dashPullRequest) error
 	// PRAction changes a pull request on the provider.
 	PRAction(ctx context.Context, pr dashPullRequest, action, method string) (string, error)
+	// Forget makes the next Snapshot read everything again.
+	Forget()
 	// Settings reads one page of the settings view.
 	Settings(ctx context.Context, page string) ([]dashSetting, error)
 	// SleepIdleChats sets whether idle chat agents are stopped to free memory.
@@ -101,6 +123,8 @@ type dashSnapshot struct {
 	Sessions []dashSession
 	// DaemonRole describes who started the daemon, for the header.
 	DaemonRole string
+	// Unread counts the notifications not seen yet.
+	Unread int
 }
 
 // dashReport mirrors controllers.ReportResponse.
@@ -140,8 +164,14 @@ type dashStreamEvent struct {
 	Connected bool
 	// Changed reports that the daemon published a relevant change.
 	Changed bool
-	// SessionID is the changed session, "" when the change names none.
-	SessionID string
+	// Sessions are the changed sessions' ids, separated by spaces; "" when a
+	// change names none.
+	Sessions string
+}
+
+// concerns reports whether the change can be about session id.
+func (e dashStreamEvent) concerns(id string) bool {
+	return e.Changed && (e.Sessions == "" || dashNames(e.Sessions, id))
 }
 
 const (
@@ -157,17 +187,43 @@ type httpDashBackend struct {
 	daemon *dashDaemon
 	// prs, when set, reuses PR summaries between refreshes.
 	prs *dashPRCache
+	// lists, when set, reuses the lists a refresh reads.
+	lists *dashListCache
 }
 
-// dashPRCacheTTL keeps a summary shorter than dashPollLive, so every
-// safety-net refresh still reads it again.
-const dashPRCacheTTL = 25 * time.Second
+const (
+	// dashPRCacheTTL keeps a summary shorter than dashPollLive, so every
+	// safety-net refresh still reads it again.
+	dashPRCacheTTL = 25 * time.Second
+	// dashPRCacheLiveTTL applies while the change stream announces PR changes.
+	dashPRCacheLiveTTL = 5 * time.Minute
+)
 
 // dashPRCache keeps each session's PR summaries while its PR facts in the
 // session list are unchanged, so a refresh is not one more request per PR.
 type dashPRCache struct {
 	mu      sync.Mutex
 	entries map[string]dashPRCacheEntry
+	live    bool
+}
+
+func (c *dashPRCache) setLive(live bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.live = live
+	// Changes before the stream was attached were not announced.
+	c.entries = nil
+}
+
+// forget drops a session's summaries, or all of them for "".
+func (c *dashPRCache) forget(sessionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sessionID == "" {
+		c.entries = nil
+		return
+	}
+	delete(c.entries, sessionID)
 }
 
 type dashPRCacheEntry struct {
@@ -183,6 +239,10 @@ func (b httpDashBackend) prSummaries(ctx context.Context, sessions []sessionDTO)
 	now := b.c.deps.Now()
 	b.prs.mu.Lock()
 	defer b.prs.mu.Unlock()
+	ttl := dashPRCacheTTL
+	if b.prs.live {
+		ttl = dashPRCacheLiveTTL
+	}
 	out := map[string][]sessionPRSummaryDTO{}
 	entries := make(map[string]dashPRCacheEntry, len(b.prs.entries))
 	var stale []sessionDTO
@@ -190,7 +250,7 @@ func (b httpDashBackend) prSummaries(ctx context.Context, sessions []sessionDTO)
 		if len(s.PRs) == 0 {
 			continue
 		}
-		if e, ok := b.prs.entries[s.ID]; ok && now.Sub(e.at) < dashPRCacheTTL && slices.Equal(e.facts, s.PRs) {
+		if e, ok := b.prs.entries[s.ID]; ok && now.Sub(e.at) < ttl && slices.Equal(e.facts, s.PRs) {
 			entries[s.ID], out[s.ID] = e, e.summaries
 			continue
 		}
@@ -210,11 +270,11 @@ func (b httpDashBackend) prSummaries(ctx context.Context, sessions []sessionDTO)
 }
 
 func (b httpDashBackend) Snapshot(ctx context.Context, project string) (dashSnapshot, error) {
-	var projects projectListResult
-	if err := b.c.getJSON(ctx, "projects", &projects); err != nil {
+	projects, list, unread, err := b.readLists(ctx, project)
+	if err != nil {
 		return dashSnapshot{}, err
 	}
-	snap := dashSnapshot{Projects: projects.Projects}
+	snap := dashSnapshot{Projects: projects.Projects, Unread: unread}
 	if b.daemon != nil {
 		snap.DaemonRole = b.daemon.Role()
 	}
@@ -230,15 +290,6 @@ func (b httpDashBackend) Snapshot(ctx context.Context, project string) (dashSnap
 		}
 	}
 
-	params := url.Values{}
-	params.Set("active", "true")
-	if project != "" {
-		params.Set("project", project)
-	}
-	var list dashSessionListResponse
-	if err := b.c.getJSON(ctx, apiPath("sessions", params), &list); err != nil {
-		return dashSnapshot{}, err
-	}
 	base := make([]sessionDTO, 0, len(list.Sessions))
 	for _, s := range list.Sessions {
 		base = append(base, s.sessionDTO)
@@ -328,20 +379,22 @@ func (b httpDashBackend) Kill(ctx context.Context, sessionID string) (killSessio
 // Spawn starts a worker the way `ao spawn --project <id> --name <name>
 // --prompt <prompt>` does: the project's configured worker agent, an async
 // start, and a wait until the start settles.
-func (b httpDashBackend) Spawn(ctx context.Context, projectID, name, prompt string) (spawnedSession, error) {
-	project, err := b.c.fetchProjectDetails(ctx, projectID)
+func (b httpDashBackend) Spawn(ctx context.Context, req dashSpawnRequest) (spawnedSession, error) {
+	project, err := b.c.fetchProjectDetails(ctx, req.Project)
 	if err != nil {
 		return spawnedSession{}, err
 	}
-	harness := resolveSpawnHarness("", "worker", project)
+	harness := resolveSpawnHarness(req.Agent, "worker", project)
 	res, err := b.c.submitSpawn(ctx, spawnRequest{
 		ProjectID:           project.ID,
 		ParentSessionID:     strings.TrimSpace(os.Getenv("AO_SESSION_ID")),
 		TrackerProvider:     "github",
 		Kind:                "worker",
 		Harness:             harness,
-		Prompt:              prompt,
-		DisplayName:         name,
+		Model:               req.Model,
+		Effort:              req.Effort,
+		Prompt:              req.Prompt,
+		DisplayName:         req.Name,
 		DisplayNameExplicit: true,
 		Async:               true,
 	})
@@ -406,12 +459,23 @@ func (b httpDashBackend) streamOnce(ctx context.Context, project string, out cha
 		return ctx.Err()
 	}
 	go dashWatchListener(streamCtx, cancel, base)
-	return readDashEvents(body, project, func(sessionID string) {
+	if b.prs != nil {
+		b.prs.setLive(true)
+		defer b.prs.setLive(false)
+	}
+	changes := &dashChanges{emit: func(sessions string) {
 		// A full buffer already holds a pending change; dropping is coalescing.
 		select {
-		case out <- dashStreamEvent{Connected: true, Changed: true, SessionID: sessionID}:
+		case out <- dashStreamEvent{Connected: true, Changed: true, Sessions: sessions}:
 		default:
 		}
+	}}
+	defer changes.stop()
+	return readDashEvents(body, project, func(name, sessionID string) {
+		if b.prs != nil && strings.HasPrefix(name, "pr_") {
+			b.prs.forget(sessionID)
+		}
+		changes.add(sessionID)
 	})
 }
 
@@ -460,7 +524,7 @@ func dashWatchListener(ctx context.Context, cancel context.CancelFunc, base stri
 // readDashEvents parses an SSE body and calls changed for each data event that
 // is relevant to project (all projects when empty). Cursor and heartbeat
 // frames carry no change.
-func readDashEvents(body io.Reader, project string, changed func(sessionID string)) error {
+func readDashEvents(body io.Reader, project string, changed func(name, sessionID string)) error {
 	reader := bufio.NewReader(body)
 	var name, data string
 	for {
@@ -470,7 +534,7 @@ func readDashEvents(body io.Reader, project string, changed func(sessionID strin
 		case line == "":
 			if name != "" && name != "heartbeat" && name != "cursor" {
 				if sessionID, ok := dashEventInScope(data, project); ok {
-					changed(sessionID)
+					changed(name, sessionID)
 				}
 			}
 			name, data = "", ""

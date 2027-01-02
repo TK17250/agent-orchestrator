@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ so that the answer goes to the one you read.`,
 			if err != nil {
 				return err
 			}
-			pending, err := ctx.pendingRequests(cmd, id)
+			pending, err := ctx.pendingRequests(cmd.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -96,7 +97,7 @@ so that the answer goes to the one you read.`,
 			case request == "" && (len(pending) > 1 || pending[0].Kind == "approval"):
 				return usageError{fmt.Errorf("say which one with --request; `ao session answer %s` shows what it waits on", id)}
 			}
-			if err := ctx.answerPending(cmd, pending[0], args[1:], decline); err != nil {
+			if err := ctx.answerPending(cmd.Context(), pending[0], args[1:], decline); err != nil {
 				return err
 			}
 			if asJSON {
@@ -112,11 +113,11 @@ so that the answer goes to the one you read.`,
 	return cmd
 }
 
-func (c *commandContext) pendingRequests(cmd *cobra.Command, id string) ([]pendingRequest, error) {
+func (c *commandContext) pendingRequests(ctx context.Context, id string) ([]pendingRequest, error) {
 	var conversation struct {
 		Activities []pendingRequest `json:"activities"`
 	}
-	if err := c.getJSON(cmd.Context(), "sessions/"+url.PathEscape(id)+"/conversation", &conversation); err != nil {
+	if err := c.getJSON(ctx, "sessions/"+url.PathEscape(id)+"/conversation", &conversation); err != nil {
 		return nil, err
 	}
 	pending := []pendingRequest{}
@@ -129,16 +130,23 @@ func (c *commandContext) pendingRequests(cmd *cobra.Command, id string) ([]pendi
 	if len(pending) > 0 {
 		return pending, nil
 	}
-	// A session reads as waiting while one of its subagents does. A daemon too old for subagents refuses the filter.
+	return c.subagentRequests(ctx, id)
+}
+
+// subagentRequests reads what a session's subagents wait on: a session reads as
+// waiting while one of them does.
+func (c *commandContext) subagentRequests(ctx context.Context, id string) ([]pendingRequest, error) {
+	pending := []pendingRequest{}
+	// A daemon too old for subagents refuses the filter.
 	var subagents sessionListResponse
-	if err := c.getJSON(cmd.Context(), apiPath("sessions", url.Values{"kind": {"subagent"}, "parentSessionId": {id}, "active": {"true"}}), &subagents); err != nil {
+	if err := c.getJSON(ctx, apiPath("sessions", url.Values{"kind": {"subagent"}, "parentSessionId": {id}, "active": {"true"}}), &subagents); err != nil {
 		return pending, nil //nolint:nilerr // Its own requests are the answer.
 	}
 	for _, subagent := range subagents.Sessions {
 		if subagent.StartedByUser || subagentState(subagent) != "needs_input" {
 			continue
 		}
-		asked, err := c.pendingRequests(cmd, subagent.ID)
+		asked, err := c.pendingRequests(ctx, subagent.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -147,13 +155,11 @@ func (c *commandContext) pendingRequests(cmd *cobra.Command, id string) ([]pendi
 	return pending, nil
 }
 
-func (c *commandContext) answerPending(cmd *cobra.Command, request pendingRequest, answers []string, decline bool) error {
+func (c *commandContext) answerPending(ctx context.Context, request pendingRequest, answers []string, decline bool) error {
 	id := request.SessionID
-	path := "sessions/" + url.PathEscape(id) + "/conversation/"
-	requestID := url.PathEscape(request.RequestID)
 	if request.Kind == "approval" {
-		if c.fromSession != "" && !c.daemonHosted() {
-			return exitError{code: exitNeedsInput, err: errors.New("only the user approves what an agent does: ask them to answer it in Orchestrator")}
+		if err := c.refuseAgentApproval(); err != nil {
+			return err
 		}
 		at := slices.IndexFunc(request.Detail.Decisions, func(decision pendingDecision) bool {
 			return len(answers) == 1 && (decision.ID == answers[0] || strings.EqualFold(decision.Label, answers[0]))
@@ -161,20 +167,40 @@ func (c *commandContext) answerPending(cmd *cobra.Command, request pendingReques
 		if at < 0 {
 			return usageError{fmt.Errorf("give one of the answers `ao session answer %s` lists", id)}
 		}
-		return c.postJSON(cmd.Context(), path+"approvals/"+requestID+"/resolve", map[string]string{"decisionId": request.Detail.Decisions[at].ID}, nil)
+		return c.resolveApproval(ctx, request, request.Detail.Decisions[at].ID)
 	}
-	body := map[string]any{"action": "decline"}
-	if !decline {
-		content, err := questionContent(request.Detail, answers)
-		if err != nil {
-			return usageError{err}
-		}
-		body = map[string]any{"action": "accept"}
-		if content != nil {
-			body["content"] = content
-		}
+	if decline {
+		return c.resolveQuestion(ctx, request, "decline", nil)
 	}
-	err := c.postJSON(cmd.Context(), path+"inputs/"+requestID+"/resolve", body, nil)
+	content, err := questionContent(request.Detail, answers)
+	if err != nil {
+		return usageError{err}
+	}
+	return c.resolveQuestion(ctx, request, "accept", content)
+}
+
+func (c *commandContext) refuseAgentApproval() error {
+	if c.fromSession != "" && !c.daemonHosted() {
+		return exitError{code: exitNeedsInput, err: errors.New("only the user approves what an agent does: ask them to answer it in Orchestrator")}
+	}
+	return nil
+}
+
+func (c *commandContext) resolveApproval(ctx context.Context, request pendingRequest, decisionID string) error {
+	if err := c.refuseAgentApproval(); err != nil {
+		return err
+	}
+	path := "sessions/" + url.PathEscape(request.SessionID) + "/conversation/approvals/" + url.PathEscape(request.RequestID) + "/resolve"
+	return c.postJSON(ctx, path, map[string]string{"decisionId": decisionID}, nil)
+}
+
+func (c *commandContext) resolveQuestion(ctx context.Context, request pendingRequest, action string, content map[string]any) error {
+	body := map[string]any{"action": action}
+	if content != nil {
+		body["content"] = content
+	}
+	path := "sessions/" + url.PathEscape(request.SessionID) + "/conversation/inputs/" + url.PathEscape(request.RequestID) + "/resolve"
+	err := c.postJSON(ctx, path, body, nil)
 	var refused apiResponseError
 	if errors.As(err, &refused) && refused.ErrorBody.Code == "CHAT_REVIEW_USER_ONLY" {
 		return exitError{code: exitNeedsInput, err: err}

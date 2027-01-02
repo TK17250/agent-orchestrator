@@ -43,6 +43,9 @@ const (
 	modeSettings
 	modeGit
 	modeOrchestrator
+	modeDiff
+	modeArchive
+	modeInbox
 )
 
 const (
@@ -59,8 +62,8 @@ const (
 	dashSaveGapChat       = 10 * time.Second
 	dashSaveGapBackground = 15 * time.Second
 	dashTickEvery         = time.Second
-	dashTickSaving        = 3 * time.Second
-	dashTickBackground    = 5 * time.Second
+	// dashTickFloor keeps a read that stays due from spinning.
+	dashTickFloor = 250 * time.Millisecond
 )
 
 type (
@@ -178,6 +181,15 @@ type dashModel struct {
 	// chatDrafts keeps unsent text per session while another chat is open.
 	chatDrafts map[string]string
 
+	// chatReturn is the view the chat was opened from.
+	chatReturn dashMode
+	answer     dashAnswerView
+
+	diff      dashDiffView
+	archive   dashArchiveView
+	inbox     dashInboxView
+	spawnPick dashSpawnChoice
+
 	settings  dashSettingsState
 	git       dashGitView
 	orch      dashOrchView
@@ -192,6 +204,11 @@ type dashModel struct {
 
 	frame      *dashFrame
 	transcript *dashTranscript
+	// lists belongs to snap: every new snapshot starts an empty one.
+	lists *dashListing
+
+	// wakeAt is when the next tick is due; zero until the first one arrived.
+	wakeAt time.Time
 
 	// blurred reports that the terminal lost focus, where it says so.
 	blurred bool
@@ -245,6 +262,8 @@ func newDashModel(ctx context.Context, backend dashBackend, scope string, stream
 
 		frame:      &dashFrame{},
 		transcript: &dashTranscript{},
+		lists:      &dashListing{},
+		answer:     dashAnswerView{input: newDashInput("Your answer")},
 
 		settings: newDashSettingsState(),
 		prefs:    defaultDashPrefs(),
@@ -268,7 +287,7 @@ func newDashTextarea(placeholder string) textarea.Model {
 }
 
 func (m dashModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.tick(), m.waitStream(), tea.RequestBackgroundColor, m.sleepIdleChats()}
+	cmds := []tea.Cmd{dashTickIn(dashTickEvery), m.waitStream(), tea.RequestBackgroundColor, m.sleepIdleChats()}
 	if !m.loaded {
 		cmds = append(cmds, m.fetchSnapshot())
 	}
@@ -318,17 +337,61 @@ func (m dashModel) refreshDelay() time.Duration {
 	return max(gap-m.now().Sub(m.lastFetch), dashDebounce)
 }
 
-func (m dashModel) tick() tea.Cmd {
-	every := dashTickEvery
-	if m.saving() {
-		switch {
-		case m.blurred:
-			every = dashTickBackground
-		case m.mode != modeChat:
-			every = dashTickSaving
+func dashTickIn(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(t time.Time) tea.Msg { return dashTickMsg(t) })
+}
+
+// nextWake is when the dashboard next has something to do without being told.
+func (m dashModel) nextWake() time.Time {
+	// What is being read now wakes the dashboard itself when it arrives.
+	at := m.now().Add(dashPollLive)
+	sooner := func(t time.Time) {
+		if t.Before(at) {
+			at = t
 		}
 	}
-	return tea.Tick(every, func(t time.Time) tea.Msg { return dashTickMsg(t) })
+	if !m.blurred {
+		sooner(m.now().Add(dashFrameMaxAge))
+	}
+	if !m.refreshing {
+		sooner(m.refreshAt())
+	}
+	if m.mode == modeChat && !m.chatFetching {
+		sooner(m.chatPollAt())
+	}
+	if m.mode == modeGit && !m.git.fetching {
+		sooner(m.gitPollAt())
+	}
+	if m.mode == modeOrchestrator && !m.orch.fetching {
+		sooner(m.overviewAt())
+	}
+	if m.term.stop != nil {
+		sooner(m.now().Add(dashTickEvery))
+	}
+	return at
+}
+
+// syncTick sleeps until the next wake-up, so an idle dashboard uses no CPU. A
+// tick that a sooner one replaced still arrives, and finds nothing due.
+func (m *dashModel) syncTick() tea.Cmd {
+	if m.wakeAt.IsZero() {
+		return nil
+	}
+	now, at := m.now(), m.nextWake()
+	if m.wakeAt.After(now) && !at.Before(m.wakeAt) {
+		return nil
+	}
+	wait := max(at.Sub(now), dashTickFloor)
+	m.wakeAt = now.Add(wait)
+	return dashTickIn(wait)
+}
+
+func (m dashModel) refreshAt() time.Time {
+	interval := dashPollLive
+	if !m.live || m.daemonDown {
+		interval = dashPollOffline
+	}
+	return m.lastFetch.Add(interval)
 }
 
 func (m dashModel) waitStream() tea.Cmd {
@@ -405,8 +468,10 @@ func (m dashModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
+	model.syncAnswer()
 	liveCmd := model.syncLive()
-	return model, tea.Batch(cmd, liveCmd)
+	tickCmd := model.syncTick()
+	return model, tea.Batch(cmd, liveCmd, tickCmd)
 }
 
 func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -417,6 +482,7 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.layoutInputs()
+		m.layoutPatch()
 		return m, nil
 	case dashSnapshotMsg:
 		return m.applySnapshot(msg)
@@ -434,7 +500,8 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dashStreamMsg:
 		m.live = msg.Connected
 		var cmd tea.Cmd
-		foreign := msg.Changed && msg.SessionID != "" && msg.SessionID != m.chat.SessionID
+		change := dashStreamEvent(msg)
+		foreign := msg.Changed && !change.concerns(m.chat.SessionID)
 		if msg.Changed && !foreign {
 			m.chatStale = true
 		}
@@ -447,7 +514,7 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Tick(m.refreshDelay(), func(time.Time) tea.Msg { return dashRefreshMsg{} })
 		}
 		var gitCmd tea.Cmd
-		if msg.Changed && m.mode == modeGit && !m.git.scheduled && (msg.SessionID == "" || msg.SessionID == m.git.state.SessionID) {
+		if msg.Changed && m.mode == modeGit && !m.git.scheduled && change.concerns(m.git.state.SessionID) {
 			m.git.scheduled = true
 			gitCmd = tea.Tick(dashGitCoalesce, func(time.Time) tea.Msg { return dashGitRefreshMsg{} })
 		}
@@ -468,12 +535,11 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, chatCmd)
 	case dashTickMsg:
 		m.canvasReady = true
-		interval := dashPollLive
-		if !m.live || m.daemonDown {
-			interval = dashPollOffline
+		if m.wakeAt.IsZero() {
+			m.wakeAt = m.now()
 		}
 		var cmd, chatCmd tea.Cmd
-		if m.now().Sub(m.lastFetch) >= interval {
+		if !m.now().Before(m.refreshAt()) {
 			cmd = m.startRefresh()
 		}
 		if m.chatPollDue() {
@@ -490,7 +556,7 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.overviewDue() {
 			overviewCmd = m.fetchOverview()
 		}
-		return m, tea.Batch(cmd, chatCmd, gitCmd, overviewCmd, m.tick())
+		return m, tea.Batch(cmd, chatCmd, gitCmd, overviewCmd)
 	case dashActionMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -528,6 +594,24 @@ func (m dashModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyChatSent(msg)
 	case dashOverviewMsg:
 		return m.applyOverview(msg)
+	case dashAnsweredMsg:
+		return m.applyAnswered(msg)
+	case dashChangesMsg:
+		return m.applyChanges(msg)
+	case dashPatchMsg:
+		return m.applyPatch(msg)
+	case dashArchiveMsg:
+		return m.applyArchive(msg)
+	case dashArchiveDoneMsg:
+		return m.applyArchiveDone(msg)
+	case dashInboxMsg:
+		return m.applyInbox(msg)
+	case dashInboxDoneMsg:
+		return m.applyInboxDone(msg)
+	case dashAgentsMsg:
+		return m.applyAgents(msg), nil
+	case dashModelsMsg:
+		return m.applyModels(msg), nil
 	case dashLiveMsg:
 		return m.applyLive(msg), nil
 	case tea.MouseWheelMsg:
@@ -600,6 +684,7 @@ func (m dashModel) applySnapshot(msg dashSnapshotMsg) (dashModel, tea.Cmd) {
 	m.fetchErr = nil
 	m.loaded = true
 	m.snap = msg.snap
+	m.lists = &dashListing{}
 	m.projectCursor = min(m.projectCursor, len(m.projects()))
 	if m.pendingProjectID != "" {
 		for i, p := range m.projects() {
@@ -665,6 +750,12 @@ func (m dashModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleGitKey(msg)
 	case modeOrchestrator:
 		return m.handleOverviewKey(keyName)
+	case modeDiff:
+		return m.handleDiffKey(keyName)
+	case modeArchive:
+		return m.handleArchiveKey(keyName)
+	case modeInbox:
+		return m.handleInboxKey(keyName)
 	}
 	return m.handleBrowseKey(keyName)
 }
@@ -732,8 +823,16 @@ func (m dashModel) handleBrowseKey(keyName string) (tea.Model, tea.Cmd) {
 		focusCmd := m.filter.Focus()
 		return m, focusCmd
 	case "r":
+		m.backend.Forget()
 		cmd := m.startRefresh()
 		return m, cmd
+	case "d":
+		sess, _ := m.selected()
+		return m.beginDiff(sess.ID)
+	case "A":
+		return m.beginArchive()
+	case "i":
+		return m.beginInbox()
 	case "m":
 		return m.beginSend()
 	case "x":
@@ -1009,12 +1108,12 @@ func (m dashModel) beginSpawn() (tea.Model, tea.Cmd) {
 	}
 	m.mode = modeSpawn
 	m.spawnTarget = project
-	m.spawnField = 0
+	m.spawnPick = dashSpawnChoice{}
 	m.spawnName.SetValue("")
 	m.spawnPrompt.Reset()
-	m.spawnPrompt.Blur()
-	focusCmd := m.spawnName.Focus()
-	return m, focusCmd
+	agents := m.fetchAgents()
+	next, focusCmd := m.focusSpawnField(spawnFieldName)
+	return next, tea.Batch(focusCmd, agents)
 }
 
 func (m dashModel) handleSpawnKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1024,56 +1123,50 @@ func (m dashModel) handleSpawnKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.spawnName.Blur()
 		m.spawnPrompt.Blur()
 		return m, nil
-	case "tab", "shift+tab":
-		return m.toggleSpawnField()
+	case "tab":
+		return m.focusSpawnField(m.spawnField + 1)
+	case "shift+tab":
+		return m.focusSpawnField(m.spawnField - 1)
 	case "enter":
-		if m.spawnField == 0 {
-			return m.toggleSpawnField()
+		if m.spawnField == spawnFieldName {
+			return m.focusSpawnField(spawnFieldPrompt)
 		}
 		return m.submitSpawn()
 	}
 	var cmd tea.Cmd
-	if m.spawnField == 0 {
+	switch m.spawnField {
+	case spawnFieldName:
 		m.spawnName, cmd = m.spawnName.Update(msg)
-	} else {
+	case spawnFieldPrompt:
 		m.spawnPrompt, cmd = m.spawnPrompt.Update(msg)
+	default:
+		return m.pickSpawn(msg.String()), nil
 	}
 	return m, cmd
-}
-
-func (m dashModel) toggleSpawnField() (tea.Model, tea.Cmd) {
-	if m.spawnField == 0 {
-		m.spawnField = 1
-		m.spawnName.Blur()
-		focusCmd := m.spawnPrompt.Focus()
-		return m, focusCmd
-	}
-	m.spawnField = 0
-	m.spawnPrompt.Blur()
-	focusCmd := m.spawnName.Focus()
-	return m, focusCmd
 }
 
 func (m dashModel) submitSpawn() (tea.Model, tea.Cmd) {
 	name := strings.TrimSpace(m.spawnName.Value())
 	if name == "" {
 		m.setFlash("A task name is required", true)
-		m.spawnField = 1
-		return m.toggleSpawnField()
+		return m.focusSpawnField(spawnFieldName)
 	}
 	if utf8.RuneCountInString(name) > maxDisplayNameLen {
 		m.setFlash(fmt.Sprintf("Task names are at most %d characters", maxDisplayNameLen), true)
 		return m, nil
 	}
-	prompt := strings.TrimSpace(m.spawnPrompt.Value())
+	req := dashSpawnRequest{
+		Project: m.spawnTarget, Name: name, Prompt: strings.TrimSpace(m.spawnPrompt.Value()),
+		Agent: m.spawnPick.agent, Model: m.spawnPick.model, Effort: m.spawnPick.effort,
+	}
 	m.mode = modeBrowse
 	m.spawnName.Blur()
 	m.spawnPrompt.Blur()
 	m.busy = "Starting worker…"
 	m.flash = ""
-	backend, ctx, project := m.backend, m.ctx, m.spawnTarget
+	backend, ctx := m.backend, m.ctx
 	return m, func() tea.Msg {
-		sess, err := backend.Spawn(ctx, project, name, prompt)
+		sess, err := backend.Spawn(ctx, req)
 		if err != nil {
 			return dashActionMsg{err: err, selectID: sess.ID}
 		}
@@ -1091,9 +1184,10 @@ func (m dashModel) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modeSend:
 		m.compose, cmd = m.compose.Update(msg)
 	case modeSpawn:
-		if m.spawnField == 0 {
+		switch m.spawnField {
+		case spawnFieldName:
 			m.spawnName, cmd = m.spawnName.Update(msg)
-		} else {
+		case spawnFieldPrompt:
 			m.spawnPrompt, cmd = m.spawnPrompt.Update(msg)
 		}
 	case modeAddProject:
@@ -1111,6 +1205,10 @@ func (m dashModel) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.newChatMessage, cmd = m.newChatMessage.Update(msg)
 		}
 	case modeChat:
+		if m.answer.focused {
+			m.answer.input, cmd = m.answer.input.Update(msg)
+			break
+		}
 		m.chatCompose, cmd = m.chatCompose.Update(msg)
 	case modeSettings:
 		switch m.settings.edit {
@@ -1133,13 +1231,37 @@ func (m *dashModel) layoutInputs() {
 	m.newChatAgent.SetWidth(w)
 	m.newChatMessage.SetWidth(w)
 	m.chatCompose.SetWidth(w)
+	m.answer.input.SetWidth(w)
 	m.settings.input.SetWidth(w)
 	m.settings.area.SetWidth(w)
 	m.filter.SetWidth(max(m.width-4, 10))
 }
 
-// projects returns the projects in sidebar order.
+// dashListing keeps the sorted projects and the listed sessions, which one
+// keypress and one frame each need many times over.
+type dashListing struct {
+	projectsKept bool
+	projects     []projectSummary
+	sessionsKey  dashListingKey
+	sessions     []dashSession
+	sessionsKept bool
+}
+
+type dashListingKey struct {
+	cursor int
+	filter string
+	board  bool
+}
+
+// projects returns the projects in sidebar order. Callers must not change it.
 func (m dashModel) projects() []projectSummary {
+	if !m.lists.projectsKept {
+		m.lists.projectsKept, m.lists.projects = true, m.sortedProjects()
+	}
+	return m.lists.projects
+}
+
+func (m dashModel) sortedProjects() []projectSummary {
 	out := append([]projectSummary(nil), m.snap.Projects...)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := strings.ToLower(dashProjectName(out[i])), strings.ToLower(dashProjectName(out[j]))
@@ -1154,8 +1276,16 @@ func (m dashModel) projects() []projectSummary {
 // visibleSessions returns the sessions the main pane lists, grouped by
 // project in sidebar order. Inside a project, orchestrators lead and workers
 // follow newest first; the order never depends on status, so rows do not
-// jump when a status changes.
+// jump when a status changes. Callers must not change it.
 func (m dashModel) visibleSessions() []dashSession {
+	want := dashListingKey{cursor: m.projectCursor, filter: m.filter.Value(), board: m.boardOn()}
+	if !m.lists.sessionsKept || m.lists.sessionsKey != want {
+		m.lists.sessionsKey, m.lists.sessionsKept, m.lists.sessions = want, true, m.listSessions()
+	}
+	return m.lists.sessions
+}
+
+func (m dashModel) listSessions() []dashSession {
 	projects := m.projects()
 	rank := make(map[string]int, len(projects))
 	for i, p := range projects {

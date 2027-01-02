@@ -182,13 +182,16 @@ func (b httpDashBackend) GitState(ctx context.Context, sessionID string) (dashGi
 		state.Uncommitted = append(state.Uncommitted, f)
 	}
 	if manifest.CompareMode != "head_fallback" {
-		ref := manifest.CompareBaseRef
-		for _, prefix := range []string{"refs/heads/", "refs/remotes/", "origin/"} {
-			ref = strings.TrimPrefix(ref, prefix)
-		}
-		state.Base = ref
+		state.Base = dashShortRef(manifest.CompareBaseRef)
 	}
 	return state, nil
+}
+
+func dashShortRef(ref string) string {
+	for _, prefix := range []string{"refs/heads/", "refs/remotes/", "origin/"} {
+		ref = strings.TrimPrefix(ref, prefix)
+	}
+	return ref
 }
 
 // WatchWorkspace holds the watch the desktop app holds on an open session: while
@@ -706,14 +709,15 @@ func (m *dashModel) stopGitWatch() {
 }
 
 func (m dashModel) gitPollDue() bool {
-	if m.mode != modeGit || m.git.fetching {
-		return false
-	}
+	return m.mode == modeGit && !m.git.fetching && !m.now().Before(m.gitPollAt())
+}
+
+func (m dashModel) gitPollAt() time.Time {
 	every := dashGitPollIdle
 	if _, ok := m.git.pending[m.git.state.SessionID]; ok && !m.blurred {
 		every = dashGitPollPending
 	}
-	return m.now().Sub(m.git.lastFetch) >= every
+	return m.git.lastFetch.Add(every)
 }
 
 func (m dashModel) applyGit(msg dashGitMsg) (tea.Model, tea.Cmd) {
@@ -820,6 +824,8 @@ func (m dashModel) handleGitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case "o":
 		return m.openChat(m.git.state.SessionID)
+	case "d":
+		return m.beginDiff(m.git.state.SessionID)
 	case "enter":
 		if m.git.cursor >= len(actions) {
 			return m, nil

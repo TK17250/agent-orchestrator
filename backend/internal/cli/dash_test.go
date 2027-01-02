@@ -30,7 +30,7 @@ type fakeDashBackend struct {
 	detail   dashDetail
 	sent     [][2]string
 	killed   []string
-	spawned  [][3]string
+	spawned  []dashSpawnRequest
 	spawnID  string
 	spawnErr error
 	details  []string
@@ -57,6 +57,72 @@ type fakeDashBackend struct {
 	overview     dashOverview
 	overviews    int
 	sleeps       []bool
+
+	answers   []dashAnswer
+	answerErr error
+	stopped   []string
+	agents    []dashOption
+	models    map[string][]agentModel
+	changes   dashChangeList
+	patch     dashPatch
+	archive   dashArchivePage
+	restored  []string
+	deleted   []string
+	inbox     dashInboxPage
+	inboxRead []string
+	dismissed []string
+}
+
+func (f *fakeDashBackend) Forget() {}
+
+func (f *fakeDashBackend) Answer(_ context.Context, a dashAnswer) error {
+	f.answers = append(f.answers, a)
+	return f.answerErr
+}
+
+func (f *fakeDashBackend) StopTurn(_ context.Context, id string) error {
+	f.stopped = append(f.stopped, id)
+	return nil
+}
+
+func (f *fakeDashBackend) Agents(context.Context) ([]dashOption, error) { return f.agents, nil }
+
+func (f *fakeDashBackend) Models(_ context.Context, agent, _ string) ([]agentModel, error) {
+	return f.models[agent], nil
+}
+
+func (f *fakeDashBackend) Changes(context.Context, string) (dashChangeList, error) {
+	return f.changes, nil
+}
+
+func (f *fakeDashBackend) Patch(context.Context, string, string, dashDiffFile) (dashPatch, error) {
+	return f.patch, nil
+}
+
+func (f *fakeDashBackend) Archived(context.Context, string, string) (dashArchivePage, error) {
+	return f.archive, nil
+}
+
+func (f *fakeDashBackend) Restore(_ context.Context, id string) error {
+	f.restored = append(f.restored, id)
+	return nil
+}
+
+func (f *fakeDashBackend) DeleteSession(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+
+func (f *fakeDashBackend) Inbox(context.Context, string) (dashInboxPage, error) { return f.inbox, nil }
+
+func (f *fakeDashBackend) ReadNotifications(_ context.Context, ids []string) error {
+	f.inboxRead = append(f.inboxRead, ids...)
+	return nil
+}
+
+func (f *fakeDashBackend) DismissNotification(_ context.Context, id string) error {
+	f.dismissed = append(f.dismissed, id)
+	return nil
 }
 
 func (f *fakeDashBackend) Snapshot(context.Context, string) (dashSnapshot, error) {
@@ -88,10 +154,10 @@ func (f *fakeDashBackend) Kill(_ context.Context, id string) (killSessionRespons
 	return killSessionResponse{SessionID: id, Freed: false}, nil
 }
 
-func (f *fakeDashBackend) Spawn(_ context.Context, project, name, prompt string) (spawnedSession, error) {
+func (f *fakeDashBackend) Spawn(_ context.Context, req dashSpawnRequest) (spawnedSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.spawned = append(f.spawned, [3]string{project, name, prompt})
+	f.spawned = append(f.spawned, req)
 	return spawnedSession{ID: f.spawnID}, f.spawnErr
 }
 
@@ -135,7 +201,7 @@ func (f *fakeDashBackend) NewChat(_ context.Context, project, agent, message str
 	return f.chatID, f.chatErr
 }
 
-func (f *fakeDashBackend) Conversation(_ context.Context, id string) (dashConversation, error) {
+func (f *fakeDashBackend) Conversation(_ context.Context, id string, _ bool) (dashConversation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.convReads = append(f.convReads, id)
@@ -559,7 +625,7 @@ func TestDashSpawnUsesSidebarProject(t *testing.T) {
 		t.Fatalf("spawn should show progress:\n%s", plainScreen(m))
 	}
 	m = dashUpdate(t, m, cmd())
-	if want := [][3]string{{"web", "Add caching", "Cache the user lookup"}}; !reflect.DeepEqual(backend.spawned, want) {
+	if want := []dashSpawnRequest{{Project: "web", Name: "Add caching", Prompt: "Cache the user lookup"}}; !reflect.DeepEqual(backend.spawned, want) {
 		t.Fatalf("spawned = %v, want %v", backend.spawned, want)
 	}
 	if m.selectedID != "web-4" || !strings.Contains(plainScreen(m), "Started web-4 (Add caching)") {
@@ -733,14 +799,14 @@ func TestReadDashEventsSignalsRelevantChangesOnly(t *testing.T) {
 		"id: 7", "event: session_created", `data: {"seq":7,"projectId":"","type":"session_created"}`, "",
 	}, "\n") + "\n"
 	count := 0
-	if err := readDashEvents(strings.NewReader(body), "", func(string) { count++ }); err != nil {
+	if err := readDashEvents(strings.NewReader(body), "", func(string, string) { count++ }); err != nil {
 		t.Fatal(err)
 	}
 	if count != 3 {
 		t.Fatalf("unscoped changes = %d, want 3 (cursor and heartbeat carry no change)", count)
 	}
 	count = 0
-	if err := readDashEvents(strings.NewReader(body), "web", func(string) { count++ }); err != nil {
+	if err := readDashEvents(strings.NewReader(body), "web", func(string, string) { count++ }); err != nil {
 		t.Fatal(err)
 	}
 	if count != 2 {
@@ -1041,10 +1107,17 @@ func TestDashScreensHaveNoDotSeparators(t *testing.T) {
 	keys := map[string][]string{
 		"list": nil, "details": {"enter"}, "board": {"b"}, "overview": {"v"}, "chat": {"o"}, "git": {"p"}, "help": {"?"},
 		"settings": {"s"}, "projects": {"tab"}, "new worker": {"n"}, "new chat": {"c"}, "add project": {"a"}, "message": {"m"}, "kill": {"x"},
+		"changes": {"d"}, "diff": {"d", "enter"}, "archive": {"A"}, "restore": {"A", "u"}, "delete": {"A", "x"}, "notifications": {"i"}, "worker agent": {"n", "tab", "tab"},
 	}
 	for name, press := range keys {
 		for _, width := range []int{50, 80, 150} {
-			m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture(), conv: dashChatFixture()}, width, 30)
+			m := newTestDashModel(t, &fakeDashBackend{
+				snap: dashFixture(), conv: dashChatFixture(),
+				changes: dashChangeList{All: []dashDiffFile{{Path: "a.go", Status: "modified", Additions: 1}}},
+				patch:   dashPatch{Text: "@@ -1 +1 @@\n-a\n+b\n"},
+				archive: dashArchivePage{Sessions: dashFixture().Sessions[1:3]},
+				inbox:   dashInboxPage{Items: []dashNotification{{ID: "n1", SessionID: "web-3", Title: "Needs input", Status: "unread"}}},
+			}, width, 30)
 			m.projectCursor = len(m.projects())
 			m = dashUpdate(t, m, dashKey("G"))
 			for _, k := range press {
@@ -1056,5 +1129,93 @@ func TestDashScreensHaveNoDotSeparators(t *testing.T) {
 				t.Errorf("%s at %d columns shows a dot separator:\n%s", name, width, screen)
 			}
 		}
+	}
+}
+
+func TestDashArchiveDeletesAndRestoresOnlyAfterConfirming(t *testing.T) {
+	backend := &fakeDashBackend{snap: dashFixture(), archive: dashArchivePage{Sessions: dashFixture().Sessions[1:3]}}
+	m := newTestDashModel(t, backend, 120, 30)
+	press := func(names ...string) {
+		for _, name := range names {
+			var cmd tea.Cmd
+			m, cmd = dashUpdateCmd(t, m, dashKey(name))
+			m = dashDrain(t, m, cmd)
+		}
+	}
+	press("A", "x", "enter", "u", "esc")
+	if len(backend.deleted)+len(backend.restored) != 0 {
+		t.Fatalf("deleted %v, restored %v without a y", backend.deleted, backend.restored)
+	}
+	press("x", "y")
+	if !reflect.DeepEqual(backend.deleted, []string{"web-3"}) {
+		t.Fatalf("deleted %v", backend.deleted)
+	}
+	press("u", "y")
+	if !reflect.DeepEqual(backend.restored, []string{"web-2"}) || m.mode != modeBrowse || m.selectedID != "web-2" {
+		t.Fatalf("restored %v, mode %d, selected %s", backend.restored, m.mode, m.selectedID)
+	}
+}
+
+func TestDashSleepsUntilSomethingIsDue(t *testing.T) {
+	m := newTestDashModel(t, &fakeDashBackend{snap: dashFixture()}, 120, 24)
+	m.lastFetch = dashTestNow
+	m = dashUpdate(t, m, dashStreamMsg{Connected: true})
+	m = dashUpdate(t, m, dashTickMsg(dashTestNow))
+	if got := m.wakeAt.Sub(dashTestNow); got != dashFrameMaxAge {
+		t.Fatalf("an idle live dashboard wakes after %s, want %s", got, dashFrameMaxAge)
+	}
+	if m = dashUpdate(t, m, dashStreamMsg{Connected: false}); m.wakeAt.Sub(dashTestNow) != dashPollOffline {
+		t.Fatalf("a dropped stream must poll in %s, not %s", dashPollOffline, m.wakeAt.Sub(dashTestNow))
+	}
+	m = dashUpdate(t, m, dashStreamMsg{Connected: true})
+	if m, _ = m.openChat("web-3"); dashUpdate(t, m, dashChatMsg{conv: dashConversation{SessionID: "web-3", Mode: "chat", Controller: "busy"}}).wakeAt.Sub(dashTestNow) > dashChatPollBusySaving {
+		t.Fatal("a working chat waits for the idle wake-up")
+	}
+}
+
+func TestDashBackendKeepsAnUnchangedListAndRereadsOnForget(t *testing.T) {
+	name, reads := "First", map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/projects":
+			reads["projects"]++
+			_, _ = io.WriteString(w, `{"projects":[{"id":"web","name":"Web"}]}`)
+		case "/api/v1/sessions":
+			w.Header().Set("ETag", `"`+name+`"`)
+			if r.Header.Get("If-None-Match") == `"`+name+`"` {
+				reads["unchanged"]++
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"sessions":[{"id":"web-1","projectId":"web","displayName":%q}]}`, name)
+		default:
+			_, _ = io.WriteString(w, `{"unreadCount":2}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := setConfigEnv(t)
+	writeRunFileFor(t, cfg, srv)
+	backend := httpDashBackend{prs: &dashPRCache{}, lists: &dashListCache{}, c: &commandContext{deps: Deps{
+		ProcessAlive: func(int) bool { return true }, Now: func() time.Time { return dashTestNow },
+	}.withDefaults()}}
+	read := func(want string) {
+		t.Helper()
+		snap, err := backend.Snapshot(context.Background(), "")
+		if err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].DisplayName != want || snap.Unread != 2 {
+			t.Fatalf("snapshot = %+v, %v, want %s", snap, err, want)
+		}
+	}
+	read("First")
+	read("First")
+	if reads["unchanged"] != 1 || reads["projects"] != 1 {
+		t.Fatalf("an unchanged refresh read %v", reads)
+	}
+	name = "Second"
+	read("Second")
+	backend.Forget()
+	read("Second")
+	if reads["unchanged"] != 1 || reads["projects"] != 2 {
+		t.Fatalf("a forced refresh reused old reads: %v", reads)
 	}
 }

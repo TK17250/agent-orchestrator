@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -61,7 +62,7 @@ func TestDashChatShowsTranscript(t *testing.T) {
 		"  Status?",
 		"  Ran: go test ./... …",
 		"  Edited: queue.go (failed)",
-		"enter send   esc back   ctrl+j newline   pgup/pgdn scroll   ctrl+g git   ctrl+o orchestrator",
+		"enter send   esc back   ctrl+x stop   ctrl+j newline   pgup/pgdn scroll   ctrl+g git   ctrl+o orchestrator",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("chat missing %q:\n%s", want, screen)
@@ -292,7 +293,7 @@ func TestDashBackendConversationAndSendChat(t *testing.T) {
 		"GET /api/v1/sessions/web-3/conversation":           dashReply(http.StatusConflict, `{"error":"conflict","code":"SESSION_MODE_MISMATCH","message":"session runs in tui mode"}`),
 		"POST /api/v1/sessions/web-2/conversation/messages": dashReply(http.StatusAccepted, `{}`),
 	})
-	conv, err := backend.Conversation(context.Background(), "web-2")
+	conv, err := backend.Conversation(context.Background(), "web-2", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func TestDashBackendConversationAndSendChat(t *testing.T) {
 		t.Fatalf("a streaming message makes the chat busy")
 	}
 
-	tui, err := backend.Conversation(context.Background(), "web-3")
+	tui, err := backend.Conversation(context.Background(), "web-3", false)
 	if err != nil || tui.Mode != sessionModeTUI {
 		t.Fatalf("a terminal session should read as tui mode, got %+v, %v", tui, err)
 	}
@@ -358,7 +359,7 @@ func TestDashChatWakesAnExitedAgentAndShowsFailures(t *testing.T) {
 	if err := backend.SendChat(context.Background(), "web-2", "Hi"); err != nil || sent != 1 {
 		t.Fatalf("a message to an exited agent should start it and arrive once: %v, sent %d", err, sent)
 	}
-	conv, err := backend.Conversation(context.Background(), "web-2")
+	conv, err := backend.Conversation(context.Background(), "web-2", false)
 	if err != nil || len(conv.Entries) != 3 || conv.Entries[1].Kind != dashEntryError {
 		t.Fatalf("a failed turn's error should follow its message: %+v, %v", conv.Entries, err)
 	}
@@ -444,5 +445,87 @@ func TestDashMergeSendsTheSeenHeadAndRefusesAStack(t *testing.T) {
 	}
 	if len(rec.requests) != sent+1 {
 		t.Fatalf("requests = %v", rec.requests[sent:])
+	}
+}
+
+func dashAsk(t *testing.T, raw string) pendingRequest {
+	t.Helper()
+	var ask pendingRequest
+	if err := json.Unmarshal([]byte(raw), &ask); err != nil {
+		t.Fatal(err)
+	}
+	ask.SessionID = "web-3"
+	return ask
+}
+
+func TestDashApprovalNeedsTabSoASentMessageNeverApproves(t *testing.T) {
+	ask := dashAsk(t, `{"requestId":"r1","activityKind":"approval","status":"pending","summary":"rm -rf build","detail":{"decisions":[{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny"}]}}`)
+	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: "chat", Controller: "busy"}}
+	m := newTestDashModel(t, backend, 120, 30)
+	m.selectedID = "web-3"
+	press := func(name string) {
+		var cmd tea.Cmd
+		m, cmd = dashUpdateCmd(t, m, dashKey(name))
+		m = dashDrain(t, m, cmd)
+	}
+	press("o")
+	m = dashType(t, m, "go on")
+	arrive := func(asks ...pendingRequest) {
+		conv := dashConversation{SessionID: "web-3", Mode: "chat", Controller: "busy", Asks: asks}
+		backend.conv = conv
+		m = dashUpdate(t, m, dashChatMsg{conv: conv})
+	}
+	arrive(ask)
+	press("enter")
+	if len(backend.answers) != 0 || len(backend.chatSent) != 1 {
+		t.Fatalf("enter in the message box answered %v, sent %v", backend.answers, backend.chatSent)
+	}
+
+	// A request that replaces the one being read must be read before it is answered.
+	press("tab")
+	next := ask
+	next.RequestID = "r2"
+	arrive(next)
+	press("enter")
+	if len(backend.answers) != 0 {
+		t.Fatalf("enter answered a request that had just appeared: %v", backend.answers)
+	}
+
+	press("tab")
+	press("down")
+	press("enter")
+	if len(backend.answers) != 1 || backend.answers[0].Request.RequestID != "r2" || backend.answers[0].DecisionID != "deny" {
+		t.Fatalf("answers = %+v, want r2 denied", backend.answers)
+	}
+	if strings.Contains(plainScreen(m), "Needs your approval") {
+		t.Fatal("an answered request is still asked")
+	}
+}
+
+func TestDashAnswersEveryQuestionOfARequest(t *testing.T) {
+	ask := dashAsk(t, `{"requestId":"r1","activityKind":"user_input","status":"pending","detail":{"message":"Setup","schema":{"properties":{
+		"question_0":{"type":"string","description":"Queue?","oneOf":[{"const":"sqs","title":"SQS"}]},"question_0_custom":{"type":"string"},
+		"question_1":{"type":"array","description":"Regions?","items":{"anyOf":[{"const":"us","title":"US, all"},{"const":"eu","title":"EU"}]}}}}}}`)
+	backend := &fakeDashBackend{snap: dashFixture(), conv: dashConversation{Mode: "chat", Controller: "busy", Asks: []pendingRequest{ask}}}
+	m := newTestDashModel(t, backend, 120, 30)
+	m.selectedID = "web-3"
+	press := func(names ...string) {
+		for _, name := range names {
+			var cmd tea.Cmd
+			m, cmd = dashUpdateCmd(t, m, dashKey(name))
+			m = dashDrain(t, m, cmd)
+		}
+	}
+	press("o", "tab", "down")
+	m = dashType(t, m, "jk")
+	press("enter")
+	space := tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	m = dashUpdate(t, m, space)
+	press("down")
+	m = dashUpdate(t, m, space)
+	press("enter")
+	want := map[string]any{"question_0_custom": "jk", "question_1": []any{"us", "eu"}}
+	if len(backend.answers) != 1 || backend.answers[0].Action != "accept" || !reflect.DeepEqual(backend.answers[0].Content, want) {
+		t.Fatalf("answers = %+v, want %v", backend.answers, want)
 	}
 }

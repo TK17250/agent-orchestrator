@@ -219,9 +219,10 @@ func (m *dashModel) fetchOverview() tea.Cmd {
 }
 
 func (m dashModel) overviewDue() bool {
-	if m.mode != modeOrchestrator || m.orch.fetching {
-		return false
-	}
+	return m.mode == modeOrchestrator && !m.orch.fetching && !m.now().Before(m.overviewAt())
+}
+
+func (m dashModel) overviewAt() time.Time {
 	every := dashOverviewIdle
 	if m.orch.stale {
 		every = dashOverviewGap
@@ -232,7 +233,7 @@ func (m dashModel) overviewDue() bool {
 			}
 		}
 	}
-	return m.now().Sub(m.orch.lastFetch) >= every
+	return m.orch.lastFetch.Add(every)
 }
 
 func (m dashModel) applyOverview(msg dashOverviewMsg) (tea.Model, tea.Cmd) {
@@ -385,7 +386,7 @@ func (m dashModel) overviewLines(w int) ([]string, int) {
 				add(attention.Render(line))
 			}
 		}
-		for _, line := range dashWrapBlock("Answer in the desktop app or with: ao session answer "+orch.ID, inner, "  ") {
+		for _, line := range dashWrapBlock("Press o to open its chat and answer there.", inner, "  ") {
 			add(dashMuted.Render(line))
 		}
 	}
